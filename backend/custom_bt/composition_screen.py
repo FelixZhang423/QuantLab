@@ -15,6 +15,8 @@ from typing import Any, TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from custom_bt.market_state import analyze_market_state
+
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查，避免与 factor_composition 循环导入
     from custom_bt.factor_composition import SelectedComponent
 
@@ -228,6 +230,7 @@ def build_latest_screen(
     rows = [row_payload(record, include_contributions=True) for record in records[:limit]]
     buyable_count = None if next_date is None else int(sum(1 for row in flat_rows if row["selected"] and row["buyable_next_open"] is True))
     return {
+        "market_state": analyze_market_state(data, components, signal_date),
         "signal_date": _ymd(signal_date),
         "execution_date": _ymd(next_date),
         "execution_pending": next_date is None,

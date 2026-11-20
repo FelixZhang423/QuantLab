@@ -39,6 +39,9 @@ type FactorVerdict = {
   annual: number | null;
   sharpe: number | null;
   drawdown: number | null;
+  calmar: number | null;
+  holding: number | null;
+  trades: number | null;
   verdict: BacktestVerdict;
   reasons: string[];
 };
@@ -82,8 +85,8 @@ export function judgeBacktestRow(row: FactorBacktestRow): FactorVerdict {
   const reasons: string[] = [];
   if (annual == null) reasons.push("缺少年化收益");
   else if (annual < 0.05) reasons.push(`年化 ${(annual * 100).toFixed(1)}% < 5%`);
-  if (sharpe == null) reasons.push("缺少 Sharpe");
-  else if (sharpe < 0.8) reasons.push(`Sharpe ${sharpe.toFixed(2)} < 0.8`);
+  if (sharpe == null) reasons.push("缺少 夏普比率");
+  else if (sharpe < 0.6) reasons.push(`夏普比率 ${sharpe.toFixed(2)} < 0.6`);
   if (drawdown == null) reasons.push("缺少最大回撤");
   else if (drawdown < -0.35) reasons.push(`最大回撤 ${(drawdown * 100).toFixed(1)}% 超过 -35%`);
   if (turnover == null) reasons.push("缺少换手率");
@@ -98,8 +101,11 @@ export function judgeBacktestRow(row: FactorBacktestRow): FactorVerdict {
     annual,
     sharpe,
     drawdown,
+    calmar: metricNumber(row.backtest_calmar),
+    holding: metricNumber(row.backtest_average_holding_count),
+    trades: metricNumber(row.backtest_number_of_trades),
     verdict,
-    reasons: usable ? [] : verdict === "watch" ? [`未达到可用门槛：${reasons.join("；")}`] : reasons,
+    reasons,
   };
 }
 
@@ -110,6 +116,87 @@ const meanOf = (values: (number | null)[]): number | null => {
 
 const pct = (value: number | null, digits = 1) => (value == null ? "—" : `${(value * 100).toFixed(digits)}%`);
 const num = (value: number | null, digits = 2) => (value == null ? "—" : value.toFixed(digits));
+
+const METRIC_THRESHOLDS = "本平台将年化收益不低于 5%、夏普比率 不低于 0.6、最大回撤幅度不超过 35%、日均换手不超过 5% 作为同时满足的可用门槛。未达可用门槛但年化收益为正且 夏普比率 不低于 0.3 时，列为观察；其余列为不可用。关键指标缺失会影响判定。胜率、成本、卡玛比率、持仓及交易数据用于辅助解读，未设置独立的准入门槛。这些门槛是本平台的预设筛选规则。";
+
+function PerformanceText({ text }: { text: string }) {
+  const sentences = text.match(/[^。]+。?/g) ?? [text];
+  const metric = /((?:平均年化|平均 夏普比率|平均最大回撤|平均日均换手|平均成本|平均胜率|年化成本约|累计成本|最大回撤|日均换手|平均持仓|夏普比率|卡玛比率|年化|胜率)\s*(?:仅\s*|只有\s*)?-?\d+(?:\.\d+)?%?(?:\s*只)?|\d+(?:\.\d+)?\s*次交易)/g;
+  return <span style={{ display: "block" }}>
+    {sentences.map((sentence, index) => <span key={index} style={{ display: "block", marginTop: index === 0 ? 0 : 6 }}>
+      {sentence.split(metric).map((part, position) => position % 2 === 1
+        ? <Text strong key={position} style={{ color: "#193b68" }}>{part}</Text>
+        : part)}
+    </span>)}
+  </span>;
+}
+
+function ExpertNarrative({ paragraphs, suggestion, verdict }: {
+  paragraphs: string[];
+  suggestion?: string;
+  verdict: BacktestVerdict;
+}) {
+  const labels = ["指标门槛", "本次表现", "最终评价"];
+  const tone = {
+    usable: { background: "#f6ffed", border: "#b7eb8f", color: "#237804" },
+    watch: { background: "#fffbe6", border: "#ffe58f", color: "#874d00" },
+    unusable: { background: "#fff2f0", border: "#ffccc7", color: "#a8071a" },
+  }[verdict];
+  return <Card title={<Text strong style={{ fontSize: 19 }}>专家解读</Text>}
+    style={{ borderColor: "#dce5ef", boxShadow: "0 2px 8px rgba(24, 48, 80, 0.04)" }}>
+    <div className="expert-narrative-grid">
+    {paragraphs.map((paragraph, index) => (
+      <section key={labels[index]} className={index === 2 ? "expert-narrative-verdict" : undefined} style={index === 2 ? {
+        marginTop: 20, padding: "16px 18px", borderRadius: 6,
+        border: `1px solid ${tone.border}`, background: tone.background,
+      } : {
+        minWidth: 0,
+      }}>
+        <Typography.Paragraph strong style={{ marginBottom: 8, fontSize: 15,
+          color: index === 2 ? tone.color : "#262626" }}>
+          {labels[index]}{index === 2 && <Tag style={{ marginLeft: 10 }} color={VERDICT_META[verdict].color}>
+            {VERDICT_META[verdict].label}
+          </Tag>}
+        </Typography.Paragraph>
+        <Typography.Paragraph style={{
+          marginBottom: 0, lineHeight: 1.95,
+          color: index === 2 ? tone.color : index === 0 ? "#595959" : "#262626",
+        }}>{index === 0 ? <>
+          本平台要求以下指标同时满足可用门槛：
+          <span style={{ display: "block", margin: "6px 0 12px", overflowX: "auto", whiteSpace: "nowrap" }}>
+            <Text strong>年化收益 ≥ 5%</Text>
+            <Text type="secondary">　·　</Text>
+            <Text strong>夏普比率 ≥ 0.6</Text>
+            <Text type="secondary">　·　</Text>
+            <Text strong>最大回撤幅度 ≤ 35%</Text>
+            <Text type="secondary">　·　</Text>
+            <Text strong>日均换手 ≤ 5%</Text>
+          </span>
+          <span style={{ display: "block", marginBottom: 12 }}>
+            <span style={{ display: "block" }}><Text strong>年化收益</Text>：将回测区间收益折算到一年，反映收益水平；短区间的折算值对样本更敏感。</span>
+            <span style={{ display: "block" }}><Text strong>夏普比率</Text>：衡量每单位收益波动对应的平均收益，反映风险调整后的表现；当前系统使用日收益均值与标准差计算并年化，未扣除无风险利率。</span>
+            <span style={{ display: "block" }}><Text strong>最大回撤幅度</Text>：衡量净值从此前高点下跌到后续低点的最大幅度，反映回测期间经历的最深亏损。</span>
+            <span style={{ display: "block" }}><Text strong>日均换手</Text>：反映持仓更换和交易活跃程度，数值越高，通常越需要关注交易成本、流动性和策略容量。</span>
+          </span>
+          <span style={{ display: "block", marginBottom: 6 }}>
+            <Text strong style={{ color: "#237804" }}>可用</Text>：上述四项全部达标。
+            <Text strong style={{ color: "#874d00" }}>观察</Text>：未达可用门槛，但年化收益为正且 <Text strong>夏普比率 ≥ 0.3</Text>。
+            <Text strong style={{ color: "#a8071a" }}>不可用</Text>：其余情况。
+          </span>
+          <span style={{ display: "block", marginTop: 10 }}>
+            <Text strong>辅助指标</Text>用于补充解读，未设置独立准入门槛：
+          </span>
+          <span style={{ display: "block" }}><Text strong>胜率</Text>是回测中日收益为正的交易日占比，反映盈利日的频率，需结合单日盈亏幅度判断。</span>
+          <span style={{ display: "block" }}><Text strong>成本</Text>反映交易费用对收益的影响；累计成本为各日成本率之和，年化成本按回测天数折算。</span>
+          <span style={{ display: "block" }}><Text strong>卡玛比率</Text>为年化收益除以最大回撤幅度，反映单位回撤对应的收益。</span>
+          <span style={{ display: "block" }}><Text strong>平均持仓数</Text>反映持仓分散程度；<Text strong>交易次数</Text>反映累计买卖笔数，需结合回测时长和换手率解读。</span>
+          <span style={{ display: "block", marginTop: 10 }}>以上为本平台预设筛选规则，关键指标缺失会影响判定。</span>
+        </> : index === 1 ? <PerformanceText text={paragraph} /> : paragraph}{index === 2 && suggestion ? ` ${suggestion}` : ""}</Typography.Paragraph>
+      </section>
+    ))}
+    </div>
+  </Card>;
+}
 
 function singleNarrative(detail: ResultDetail, verdict: FactorVerdict): string[] {
   const annual = metricNumber(detail.summary.annual_return);
@@ -132,14 +219,14 @@ function singleNarrative(detail: ResultDetail, verdict: FactorVerdict): string[]
   else if (annual < 0.15) first += `年化 ${pct(annual)}，收益中等。`;
   else first += `年化 ${pct(annual)}，收益水平较高。`;
   if (sharpe != null) {
-    if (sharpe < 0.5) first += `Sharpe 仅 ${num(sharpe)}，说明这份收益主要是靠承担波动换来的。`;
-    else if (sharpe < 1) first += `Sharpe ${num(sharpe)} 一般，收益的稳定性还不够。`;
-    else first += `Sharpe ${num(sharpe)} 较好，风险调整后的收益有竞争力。`;
+    if (sharpe < 0.5) first += `夏普比率 仅 ${num(sharpe)}，说明这份收益主要是靠承担波动换来的。`;
+    else if (sharpe < 1) first += `夏普比率 ${num(sharpe)} 一般，收益的稳定性还不够。`;
+    else first += `夏普比率 ${num(sharpe)} 较好，风险调整后的收益有竞争力。`;
   }
   if (drawdown != null) {
     const severity = drawdown <= -0.35 ? "回撤很深，持有体验会很差" : drawdown <= -0.2 ? "回撤偏大，需要较强的风险承受能力" : drawdown <= -0.1 ? "回撤在可控范围" : "回撤很小";
     first += `最大回撤 ${pct(drawdown)}，${severity}`;
-    if (calmar != null && annual != null) first += `；Calmar ${num(calmar)} ${calmar >= 0.5 ? "说明单位回撤换来的收益尚可" : "说明单位回撤换来的收益偏低"}`;
+    if (calmar != null && annual != null) first += `；卡玛比率 ${num(calmar)} ${calmar >= 0.5 ? "说明单位回撤换来的收益尚可" : "说明单位回撤换来的收益偏低"}`;
     first += "。";
   }
   paragraphs.push(first);
@@ -173,12 +260,12 @@ function singleNarrative(detail: ResultDetail, verdict: FactorVerdict): string[]
   } else {
     paragraphs.push(`综合看，该因子不建议用于组合（${verdict.reasons.join("；")}）。`);
   }
-  return paragraphs.filter(Boolean);
+  return [METRIC_THRESHOLDS, paragraphs.slice(0, -1).filter(Boolean).join(""), paragraphs[paragraphs.length - 1]];
 }
 
 function batchNarrative(analysis: BacktestAnalysis): string[] {
   const { factors, usable, watch, avgTurnover, avgCost, avgWinRate, sharpeMin, sharpeMax, categoryCounts } = analysis;
-  if (!factors.length) return ["本批次没有可分析的成功回测结果。"];
+  if (!factors.length) return [METRIC_THRESHOLDS, "本批次没有可分析的成功回测结果。", "当前数据不足，无法给出本批次的综合评价。"];
   const avgAnnual = meanOf(factors.map((factor) => factor.annual));
   const avgSharpe = meanOf(factors.map((factor) => factor.sharpe));
   const avgDrawdown = meanOf(factors.map((factor) => factor.drawdown));
@@ -186,18 +273,18 @@ function batchNarrative(analysis: BacktestAnalysis): string[] {
   const paragraphs: string[] = [];
   paragraphs.push(
     `本批次 ${factors.length} 个因子中，${usable} 个达到可用门槛（${pct(usableRatio, 0)}），整体${usableRatio >= 0.5 ? "质量尚可" : usableRatio > 0 ? "只有少数可用" : "质量不理想"}。` +
-    `平均年化 ${pct(avgAnnual)}、平均 Sharpe ${num(avgSharpe)}、平均最大回撤 ${pct(avgDrawdown)}，${(avgSharpe ?? 0) >= 0.8 ? "风险调整后的收益整体不错" : "整体收益质量一般"}。`
+    `平均年化 ${pct(avgAnnual)}、平均 夏普比率 ${num(avgSharpe)}、平均最大回撤 ${pct(avgDrawdown)}，${(avgSharpe ?? 0) >= 0.6 ? "风险调整后的收益整体不错" : "整体收益质量一般"}。`
   );
   const best = [...factors].sort((a, b) => (b.sharpe ?? -Infinity) - (a.sharpe ?? -Infinity))[0];
   if (best) {
     paragraphs.push(
-      `表现最好的是 ${best.factor_id}：年化 ${pct(best.annual)}、Sharpe ${num(best.sharpe)}、最大回撤 ${pct(best.drawdown)}；` +
+      `表现最好的是 ${best.factor_id}：年化 ${pct(best.annual)}、夏普比率 ${num(best.sharpe)}、最大回撤 ${pct(best.drawdown)}；` +
       `${(best.sharpe ?? 0) >= 1 ? "收益与风险比较均衡" : "虽然可能是收益最高的一只，但风险调整后表现仍有短板"}。`
     );
   }
   if (sharpeMin != null && sharpeMax != null) {
     paragraphs.push(
-      `因子之间 Sharpe 从 ${num(sharpeMin)} 到 ${num(sharpeMax)}，${sharpeMax - sharpeMin > 0.5 ? "差异较大，说明表现对表达式细节很敏感" : "差异不大，整体水平接近"}；` +
+      `因子之间 夏普比率 从 ${num(sharpeMin)} 到 ${num(sharpeMax)}，${sharpeMax - sharpeMin > 0.5 ? "差异较大，说明表现对表达式细节很敏感" : "差异不大，整体水平接近"}；` +
       `平均日均换手 ${pct(avgTurnover)}、平均成本 ${pct(avgCost)}、平均胜率 ${pct(avgWinRate)}，${(avgTurnover ?? 0) > 0.03 ? "换手偏高，成本会明显侵蚀收益" : "换手和成本在可接受范围"}。`
     );
   }
@@ -209,11 +296,11 @@ function batchNarrative(analysis: BacktestAnalysis): string[] {
   }
   paragraphs.push(
     usable > 0
-      ? `综合看，本批次有 ${usable} 个因子具备进入组合候选的基础；建议优先挑 Sharpe 和回撤都过线的因子，而不是只看年化最高。`
+      ? `综合看，本批次有 ${usable} 个因子具备进入组合候选的基础；建议优先挑 夏普比率 和回撤都过线的因子，而不是只看年化最高。`
       : watch > 0 ? `综合看，本批次暂无可用因子，${watch} 个可继续观察；直接入组的意义不大。`
         : "综合看，本批次没有值得进入组合的因子。"
   );
-  return paragraphs;
+  return [METRIC_THRESHOLDS, paragraphs.slice(0, -1).join(""), paragraphs[paragraphs.length - 1]];
 }
 
 export function buildBacktestAnalysis(
@@ -292,8 +379,15 @@ const analysisColumns: TableColumnsType<FactorVerdict> = [
     },
   },
   { title: "年化", dataIndex: "annual", width: 90, align: "right", render: (v: number | null) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`) },
-  { title: "Sharpe", dataIndex: "sharpe", width: 90, align: "right", render: (v: number | null) => (v == null ? "—" : v.toFixed(2)) },
+  { title: "夏普比率", dataIndex: "sharpe", width: 90, align: "right", render: (v: number | null) => (v == null ? "—" : v.toFixed(2)) },
   { title: "最大回撤", dataIndex: "drawdown", width: 100, align: "right", render: (v: number | null) => (v == null ? "—" : <Text type="danger">{(v * 100).toFixed(1)}%</Text>) },
+  ...([
+    ["calmar", "卡玛比率", 2], ["holding", "平均持仓数", 2], ["trades", "交易次数", 0],
+  ] as const).map(([key, title, digits]) => ({
+    title, dataIndex: key, width: 112, align: "right" as const,
+    sorter: (a: FactorVerdict, b: FactorVerdict) => (a[key] ?? -Infinity) - (b[key] ?? -Infinity),
+    render: (value: number | null) => num(value, digits),
+  })),
   {
     title: "判定",
     dataIndex: "verdict",
@@ -322,6 +416,15 @@ const batchColumns: TableColumnsType<FactorBacktestRow> = [
   { title: "换手率", key: "turnover", align: "right", width: 88, render: (_, row) => formatFraction(row.backtest_average_turnover) },
   { title: "成本", key: "cost", align: "right", width: 78, render: (_, row) => formatFraction(row.backtest_total_cost) },
   { title: "胜率", key: "win_rate", align: "right", width: 78, render: (_, row) => formatFraction(row.backtest_win_rate) },
+  ...([
+    ["backtest_calmar", "卡玛比率", 2],
+    ["backtest_average_holding_count", "平均持仓数", 2],
+    ["backtest_number_of_trades", "交易次数", 0],
+  ] as const).map(([key, title, digits]) => ({
+    title, key, width: 112, align: "right" as const,
+    sorter: (a: FactorBacktestRow, b: FactorBacktestRow) => (metricNumber(a[key]) ?? -Infinity) - (metricNumber(b[key]) ?? -Infinity),
+    render: (_: unknown, row: FactorBacktestRow) => num(metricNumber(row[key]), digits),
+  })),
 ];
 
 export function BacktestAnalysisCard({ batch, rows, failures, algorithm }: {
@@ -379,17 +482,9 @@ export function BacktestAnalysisCard({ batch, rows, failures, algorithm }: {
           { key: "counts", label: "因子数", children: `${analysis.counts.total}（成功 ${analysis.counts.completed} / 异常 ${analysis.counts.failed}）` },
           { key: "categories", label: "分类分布", children: analysis.categoryCounts.length ? analysis.categoryCounts.map((item) => `${item.label} ${item.count}`).join(" · ") : "—" },
         ]} />
-        <div>
-          <Text strong style={{ display: "inline-block", marginRight: 24, verticalAlign: "top", paddingTop: 6 }}>专家解读</Text>
-          <Space direction="vertical" size={6} style={{ marginTop: 6 }}>
-            {analysis.summary.map((line) => <Text key={line}>{line}</Text>)}
-          </Space>
-        </div>
-        <Alert
-          type={analysis.usable > 0 ? "success" : analysis.watch > 0 ? "warning" : "error"}
-          showIcon message={analysis.verdictText} description={analysis.suggestion}
-        />
-        <Table rowKey="factor_id" size="small" pagination={false} columns={analysisColumns} dataSource={analysis.factors} scroll={{ x: 900 }} />
+        <ExpertNarrative paragraphs={analysis.summary} suggestion={analysis.suggestion}
+          verdict={analysis.usable > 0 ? "usable" : analysis.watch > 0 ? "watch" : "unusable"} />
+        <Table rowKey="factor_id" size="small" pagination={false} columns={analysisColumns} dataSource={analysis.factors} scroll={{ x: 1230 }} />
         <div>
           <Text strong>分析说明</Text>
           <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
@@ -481,14 +576,10 @@ export function SingleResultAnalysisCard({ detail, algorithm }: { detail: Result
   const start = String(config.start_date ?? "—");
   const end = String(config.end_date ?? "—");
   const topK = config.top_k;
-  const verdictText = verdict.verdict === "usable"
-    ? "该因子达到可用门槛，可作为组合候选。"
-    : verdict.verdict === "watch" ? "该因子未达到可用门槛，建议继续观察。" : "该因子不建议用于组合。";
   const suggestion = verdict.verdict === "usable"
     ? "入组前先做相关性去重、换股票池和样本外复核。"
-    : verdict.verdict === "watch"
-      ? `未达标项：${verdict.reasons.join("；")}。可延长样本或换股票池复核。`
-      : `原因：${verdict.reasons.join("；")}。建议调整表达式或重新生成。`;
+    : verdict.verdict === "watch" ? "可延长样本或换股票池复核。"
+      : "建议调整表达式或重新生成。";
 
   const header = (
     <Space><Text strong>分析总结</Text></Space>
@@ -507,16 +598,8 @@ export function SingleResultAnalysisCard({ detail, algorithm }: { detail: Result
             { key: "category", label: "因子类别", children: <Tag color={category.color}>{category.label}</Tag> },
             { key: "expression", label: "表达式", children: <Text code>{expression || "—"}</Text> },
           ]} />
-          <div>
-            <Text strong style={{ display: "inline-block", marginRight: 24, verticalAlign: "top", paddingTop: 6 }}>专家解读</Text>
-            <Space direction="vertical" size={6} style={{ marginTop: 6 }}>
-              {singleNarrative(detail, verdict).map((line) => <Text key={line}>{line}</Text>)}
-            </Space>
-          </div>
-          <Alert
-            type={verdict.verdict === "usable" ? "success" : verdict.verdict === "watch" ? "warning" : "error"}
-            showIcon message={verdictText} description={suggestion}
-          />
+          <ExpertNarrative paragraphs={singleNarrative(detail, verdict)} suggestion={suggestion}
+            verdict={verdict.verdict} />
           <div>
             <Text strong>分析说明</Text>
             <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>

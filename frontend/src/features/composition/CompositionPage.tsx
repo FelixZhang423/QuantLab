@@ -243,6 +243,8 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
     ? screenPreview.screen : null;
   const screen = preview ?? storedScreen;
   const screenSummary = screen ?? detail?.result.screen ?? null;
+  const screeningPool = pools.find((pool) => pool.pool_id === poolId);
+
 
   useEffect(() => {
     const signalDate = screen?.signal_date ?? detail?.result.screen?.signal_date;
@@ -1058,6 +1060,60 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
               />
               <Text type="secondary">切换因子数后，权重、回测指标和选股清单会同步更新。</Text>
 
+              <Card size="small" title="选股依据" style={{ marginTop: 20 }}>
+                <Space direction="vertical" size={16} className="full-width">
+                  <div>
+                    <Typography.Paragraph strong style={{ marginBottom: 6 }}>股票池呈现的市场状态</Typography.Paragraph>
+                    {screen?.market_state?.available ? <>
+                      <Tag color="blue">{screen.market_state.state}</Tag>
+                      <Typography.Paragraph style={{ margin: "8px 0", lineHeight: 1.9 }}>
+                        截至信号日 {screen.market_state.signal_date}，{screeningPool?.name ?? poolId} 的等权日收益累计近 20 日为
+                        <Text strong> {fmtPercent(screen.market_state.return_20d)}</Text>，
+                        近 20 日上涨股票占有效样本 <Text strong>{fmtPercent(screen.market_state.rising_ratio)}</Text>，
+                        20 日收益波动与 60 日波动的比值为 <Text strong>{fmtNumber(screen.market_state.volatility_ratio, 2)}</Text>。
+                        以上用于描述当前股票池的方向、上涨广度和波动环境。
+                      </Typography.Paragraph>
+                      <Text type="secondary">规则口径：20 日收益超过 5% 为上行，低于 -5% 为下行，其余为震荡；波动比高于 1.3 为放大，低于 0.7 为收敛。统计只使用信号日及之前的数据。</Text>
+                    </> : <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
+                      {screen?.market_state?.reason ?? "该历史清单尚无市场状态分析。点击刷新选股清单，按所选信号日重新分析。"}
+                    </Typography.Paragraph>}
+                  </div>
+                  <div>
+                    <Typography.Paragraph strong style={{ marginBottom: 6 }}>当前市场状态下的因子适用性</Typography.Paragraph>
+                    <Typography.Paragraph style={{ margin: "0 0 8px", lineHeight: 1.9 }}>
+                      对当前 {detail.weights.length} 个因子，使用已保存的方向和标准化信号，检查历史相同方向、相同波动状态下的次日收益排序关联。
+                      每日有效股票至少 20 只，最近最多取 120 个同类状态日；满 20 个有效样本日后才给出方向支持判断。
+                      此处为次日 RankIC 诊断，与上方生成批次的目标周期指标分别解读。
+                    </Typography.Paragraph>
+                    {screen?.market_state?.available && <Table size="small" rowKey="factor_id" pagination={false}
+                      dataSource={screen.market_state.factors ?? []} scroll={{ x: 630 }} columns={[
+                        { title: "因子", dataIndex: "factor_id" },
+                        { title: "同类状态样本日", dataIndex: "days", align: "right" },
+                        { title: "次日 RankIC", dataIndex: "rank_ic", align: "right", render: (value) => fmtNumber(value, 4) },
+                        { title: "正 RankIC 占比", dataIndex: "positive_ratio", align: "right", render: (value) => fmtPercent(value) },
+                        { title: "状态适用性", dataIndex: "assessment", render: (value: string) => <Tag color={value === "方向得到支持" ? "green" : value === "样本不足" ? "default" : "orange"}>{value}</Tag> },
+                      ]} />}
+                    <Typography.Paragraph type="secondary" style={{ margin: "8px 0 0" }}>
+                      诊断样本来自本次研究面板，起点 {screen?.market_state?.sample_start ?? "—"}。
+                      方向得到支持表示样本内平均 RankIC 为正，仍需结合样本量、成本和独立样本外检验评估可交易性。
+                    </Typography.Paragraph>
+                  </div>
+                  <div>
+                    <Typography.Paragraph strong style={{ marginBottom: 6 }}>TopK 股票的产生过程</Typography.Paragraph>
+                    <Typography.Paragraph style={{ margin: 0, lineHeight: 1.9 }}>
+                      在信号日收盘后，对池内具有有效信号的股票计算组合分，按分数从高到低排序，同分时按股票代码排序。
+                      目标选取<Text strong> Top {screen?.top_k ?? topK}</Text>，
+                      当前{screenSummary?.execution_pending ? "候选" : "选中"} <Text strong>{screenSummary?.selected_count ?? "—"} 只</Text>。
+                      {screenSummary?.execution_pending
+                        ? "下一交易日行情尚未入库，当前按排名展示候选，待开盘行情入库后校验停牌、开盘价及涨停状态，再按排名递补。"
+                        : "系统按下一交易日行情校验停牌、开盘价和涨停状态，跳过不可买股票，沿排名递补至 TopK 或可买股票耗尽。"}
+                      单股计划权重为 <Text strong>{fmtPercent(screenSummary?.planned_weight_per_stock, 2)}</Text>，取实际入选数量等权值与单股权重上限的较小值。
+                      展开下方股票行可查看各因子的分数和加权贡献。
+                    </Typography.Paragraph>
+                  </div>
+                </Space>
+              </Card>
+
               <Divider orientation="left" plain>最新一期选股清单</Divider>
               <Flex justify="space-between" gap={12} wrap align="center">
                 <Space wrap>
@@ -1069,7 +1125,7 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
                   <Tag color={screenSummary?.execution_pending ? "orange" : "green"}>
                     {screenSummary?.execution_pending ? "可买数量待确认" : `次日可买 ${screenSummary?.buyable_count ?? "—"}`}
                   </Tag>
-                  <Tag>全市场排名 {screenSummary?.total_ranked ?? "—"}</Tag>
+                  <Tag>池内有效排名 {screenSummary?.total_ranked ?? "—"}</Tag>
                   <Tag color="cyan">单股计划权重 {fmtPercent(screenSummary?.planned_weight_per_stock, 2)}</Tag>
                   {screen?.refreshed_at && <Tag color="purple">已刷新 {fmtDateTime(screen.refreshed_at)}</Tag>}
                 </Space>

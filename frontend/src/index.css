@@ -189,3 +189,39 @@ body { margin: 0; min-width: 1180px; min-height: 100vh; }
   margin-top: 12px;
   font-size: 12px;
 }
+
+
+.result-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(130px, 1fr));
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.result-metrics-row .ant-card-body {
+  padding: 14px;
+}
+
+.result-metrics-row .ant-statistic-content {
+  white-space: nowrap;
+  font-size: 22px;
+}
+
+.expert-narrative-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 28px;
+  align-items: start;
+}
+
+.expert-narrative-verdict {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1100px) {
+  .expert-narrative-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 20px;
+  }
+}

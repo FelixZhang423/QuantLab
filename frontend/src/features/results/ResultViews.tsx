@@ -178,14 +178,17 @@ function RealResultView({
           { key: "weight", label: "单票权重上限", children: formatPercentValue(backtest.max_weight_per_stock) },
         ]} />
       </Card>
-      <Row gutter={12}>
-        <Col span={4}><RealMetric title="年化收益" value={metrics.annual} tone="green" /></Col>
-        <Col span={4}><RealMetric title="夏普比率" value={metrics.sharpe} suffix="" tone="blue" /></Col>
-        <Col span={4}><RealMetric title="最大回撤" value={metrics.drawdown} tone="red" /></Col>
-        <Col span={4}><RealMetric title="换手率" value={metrics.turnover} tone="violet" /></Col>
-        <Col span={4}><RealMetric title="交易成本" value={metrics.cost} tone="orange" /></Col>
-        <Col span={4}><RealMetric title="胜率" value={metrics.winRate} tone="cyan" /></Col>
-      </Row>
+      <div className="result-metrics-row">
+        <RealMetric title="年化收益" value={metrics.annual} tone="green" />
+        <RealMetric title="夏普比率" value={metrics.sharpe} suffix="" tone="blue" />
+        <RealMetric title="最大回撤" value={metrics.drawdown} tone="red" />
+        <RealMetric title="换手率" value={metrics.turnover} tone="violet" />
+        <RealMetric title="交易成本" value={metrics.cost} tone="orange" />
+        <RealMetric title="胜率" value={metrics.winRate} tone="cyan" />
+        <RealMetric title="卡玛比率" value={detail.summary.calmar ?? null} suffix="" tone="blue" />
+        <RealMetric title="平均持仓数" value={detail.summary.average_holding_count ?? null} suffix="只" tone="violet" />
+        <RealMetric title="交易次数" value={detail.summary.number_of_trades ?? null} suffix="笔" tone="cyan" />
+      </div>
       <Row gutter={16}>
         <Col span={15}><Card title="策略净值与回撤" className="data-card"
           extra={detail.equity.at(-1)?.excess_return_pp != null && <Tooltip title="策略累计收益减去同池等权累计收益，以百分点表示。"><Text tabIndex={0}>累计收益差 {detail.equity.at(-1)?.excess_return_pp?.toFixed(2)} 个百分点</Text></Tooltip>}>{detail.equity.length > 0 ? <EquityChart data={detail.equity} /> : <Empty description="无每日净值数据" />}

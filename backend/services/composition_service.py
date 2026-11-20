@@ -570,7 +570,7 @@ def _load_refresh_panel(
             fields=expression_fields(expressions),
             snapshot_root=common.SNAPSHOT_ROOT,
             as_of=as_of,
-            lookback_days=expression_lookback(expressions),
+            lookback_days=max(160, expression_lookback(expressions)),
         )
     except live_db.LiveDBError as exc:
         raise _live_error(exc) from None

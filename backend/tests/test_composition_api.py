@@ -453,9 +453,9 @@ def test_load_refresh_panel_requests_signal_window_with_lookback(composition_env
     assert captured["config"].start_date == "2024-02-01"
     assert captured["config"].end_date == date.today().isoformat()
     assert captured["kwargs"]["pool_id"] == "pool_a"
-    assert captured["kwargs"]["lookback_days"] == composition_service.expression_lookback(
+    assert captured["kwargs"]["lookback_days"] == max(160, composition_service.expression_lookback(
         ["ts_mean(close, 5)"]
-    )
+    ))
     assert "close" in captured["kwargs"]["fields"]
     assert source == "local"
     assert panel.attrs["snapshot_id"] == "snap_refresh"
