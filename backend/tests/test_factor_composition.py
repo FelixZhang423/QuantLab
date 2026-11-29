@@ -23,6 +23,7 @@ from custom_bt.factor_composition import (
     compose_factors,
 )
 from repositories.result_store import list_runs
+from repositories.snapshot_store import create_or_reuse_snapshot
 
 
 def _toy_panel() -> pd.DataFrame:
@@ -646,17 +647,22 @@ class FactorCompositionTests(unittest.TestCase):
                 {"factor_id": "f2", "accepted": True, "expression": "ma5", "score": 0.8, "ic": 0.04, "coverage": 1.0},
                 {"factor_id": "f3", "accepted": True, "expression": "ChangePCT", "score": 0.6, "ic": 0.02, "coverage": 1.0},
             ]
-            (run_dir / "confirmed_factors.jsonl").write_text(
-                "\n".join(json.dumps(row) for row in accepted),
-                encoding="utf-8",
+            publish_confirmed(run_dir, accepted[:2])
+            second_run = run_dir.parent / "run_b"
+            publish_confirmed(second_run, accepted[2:])
+            second_snapshot = create_or_reuse_snapshot(
+                pool_manifest["selected_codes"], ["ChangePCT"], "2024-01-01", "2024-01-08",
+                pool_id=pool_manifest["pool_id"], snapshot_root=root / "snapshots",
             )
-            publish_confirmed(run_dir)
+            (second_run / "factor_run.json").write_text(json.dumps({
+                **factor_manifest, "run_id": "run_b", "snapshot_id": second_snapshot["snapshot_id"],
+            }), encoding="utf-8")
 
             result = compose_factors(
                 snapshot_root=root / "snapshots",
                 pools_root=root / "pools",
                 pool_id=pool_manifest["pool_id"],
-                factor_run_dirs=[run_dir],
+                factor_run_dirs=[run_dir, second_run],
                 outputs_root=root / "outputs" / "saved_backtests",
                 backtest_config={
                     "start_date": "2024-01-01",
@@ -674,6 +680,8 @@ class FactorCompositionTests(unittest.TestCase):
             )
 
             self.assertEqual(result["completed_sizes"], [2, 3])
+            self.assertEqual(set(result["source_snapshot_ids"]), {pool_manifest["snapshot_id"], second_snapshot["snapshot_id"]})
+            self.assertNotIn(result["snapshot_id"], result["source_snapshot_ids"])
             for output_dir in result["output_dirs"]:
                 path = Path(output_dir)
                 self.assertTrue((path / "manifest.json").exists())

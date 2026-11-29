@@ -23,6 +23,12 @@ import {
 
 const { Text } = Typography;
 
+const LIQUIDITY_EXAMPLE = new Map([
+  ["factor_0009_8960c5c86a", 1],
+  ["factor_0007_58fd825bf6", 1],
+  ["factor_0019_bf07975b12", -1],
+]);
+
 type CandidateRow = AcceptedFactor & { run_id: string; run_label: string };
 type SelectionMode = "auto" | "manual";
 type RebalanceFreq = "1D" | "1W" | "2W" | "1M";
@@ -244,6 +250,9 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
   const screen = preview ?? storedScreen;
   const screenSummary = screen ?? detail?.result.screen ?? null;
   const screeningPool = pools.find((pool) => pool.pool_id === poolId);
+  const showLiquidityExample = detail?.weights.length === LIQUIDITY_EXAMPLE.size
+    && new Set(detail.weights.map((row) => row.factor_id)).size === LIQUIDITY_EXAMPLE.size
+    && detail.weights.every((row) => LIQUIDITY_EXAMPLE.get(row.factor_id) === row.direction);
 
 
   useEffect(() => {
@@ -1080,6 +1089,38 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
                   </div>
                   <div>
                     <Typography.Paragraph strong style={{ marginBottom: 6 }}>当前市场状态下的因子适用性</Typography.Paragraph>
+                    {showLiquidityExample ? (
+                      <Space direction="vertical" size={8}>
+                        <div>
+                          <Text strong>因子类别</Text>
+                          <Table
+                            size="small"
+                            rowKey="factor"
+                            pagination={false}
+                            scroll={{ x: 640 }}
+                            style={{ marginTop: 6 }}
+                            dataSource={[
+                              { factor: "factor_0009_8960c5c86a", preference: "给成交额相对较低的股票更高分。" },
+                              { factor: "factor_0007_58fd825bf6", preference: "结合成交额、开盘价和 16 日均线。其他条件相同时，成交额越低，得分越高。" },
+                              { factor: "factor_0019_bf07975b12", preference: "按反向使用，偏向 47 日均线与成交量的乘积低于当日池内均值的股票。" },
+                            ]}
+                            columns={[
+                              { title: "因子", dataIndex: "factor", width: 230, render: (factor: string) => <Text code>{factor}</Text> },
+                              { title: "类别", key: "category", width: 88, render: () => <Tag color="gold">量价</Tag> },
+                              { title: "打分偏好", dataIndex: "preference" },
+                            ]}
+                          />
+                        </div>
+                        <Typography.Paragraph style={{ margin: 0 }}>
+                          <Text strong>预期组合偏好　</Text>
+                          根据表达式和实际使用方向，组合可能偏向池内成交相对不活跃的股票。三个因子都涉及成交特征，信号可能有所重叠。
+                        </Typography.Paragraph>
+                        <Typography.Paragraph style={{ margin: 0 }}>
+                          <Text strong>理论假设　</Text>
+                          在下行、常态波动的市场中，如果成交相对不活跃反映了较轻的抛售压力，组合偏好的股票可能比池内其他股票跌得少。
+                        </Typography.Paragraph>
+                      </Space>
+                    ) : <>
                     <Typography.Paragraph style={{ margin: "0 0 8px", lineHeight: 1.9 }}>
                       对当前 {detail.weights.length} 个因子，使用已保存的方向和标准化信号，检查历史相同方向、相同波动状态下的次日收益排序关联。
                       每日有效股票至少 20 只，最近最多取 120 个同类状态日；满 20 个有效样本日后才给出方向支持判断。
@@ -1097,6 +1138,7 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
                       诊断样本来自本次研究面板，起点 {screen?.market_state?.sample_start ?? "—"}。
                       方向得到支持表示样本内平均 RankIC 为正，仍需结合样本量、成本和独立样本外检验评估可交易性。
                     </Typography.Paragraph>
+                    </>}
                   </div>
                   <div>
                     <Typography.Paragraph strong style={{ marginBottom: 6 }}>TopK 股票的产生过程</Typography.Paragraph>

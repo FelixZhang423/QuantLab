@@ -232,12 +232,9 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
                 detail=f"{len(missing)} 个因子不在所选运行中（示例：{preview}{suffix}），请刷新后重试",
             )
 
-    if len(run_snapshots) > 1 and not request.snapshot_id:
-        raise make_error(
-            status_code=422,
-            detail="所选因子运行使用了不同快照，请显式传入 snapshot_id",
-        )
-    effective_snapshot_id = request.snapshot_id or (next(iter(run_snapshots)) if run_snapshots else None)
+    effective_snapshot_id = request.snapshot_id
+    if effective_snapshot_id is None and len(run_snapshots) == 1:
+        effective_snapshot_id = next(iter(run_snapshots))
     try:
         source_meta = (
             snapshot_manifest(effective_snapshot_id, snapshot_root=common.SNAPSHOT_ROOT)
@@ -264,6 +261,8 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
             )
 
     start, end, warnings = _resolve_composition_window(request, pool_manifest, source_meta)
+    if effective_snapshot_id is None and len(run_snapshots) > 1:
+        warnings.append("所选批次的来源快照不同，本次组合将使用统一行情快照重新计算因子信号。")
     if request.max_weight_per_stock * request.top_k < 1.0:
         warnings.append(
             "max_weight_per_stock 小于 1/top_k：TopK 组合无法满仓，"

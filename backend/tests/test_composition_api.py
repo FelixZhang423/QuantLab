@@ -160,6 +160,20 @@ def test_create_composition_rejects_pool_mismatch(composition_env):
     assert "不一致" in error.value.detail
 
 
+@pytest.mark.parametrize("requested", [None, "chosen_snapshot"])
+def test_mixed_run_snapshots_dispatch_common_panel(composition_env, requested):
+    run_dir = composition_env["runs_root"] / "run_b"
+    _write_json(run_dir / "factor_run.json", {
+        "run_id": "run_b", "pool_id": "pool_a", "snapshot_id": "snap_b", "source_signature": "sig",
+    })
+    _write_confirmed(run_dir)
+    response = composition_service.create_factor_composition(
+        _request(factor_run_ids=["run_a", "run_b"], snapshot_id=requested)
+    )
+    job = composition_env["jobs_root"] / response["job_id"] / "platform_job.json"
+    assert json.loads(job.read_text(encoding="utf-8"))["payload"]["snapshot_id"] == requested
+
+
 def test_create_composition_requires_confirmed_run(composition_env):
     confirmation = composition_env["runs_root"] / "run_a" / "confirmation_manifest.json"
     _write_json(confirmation, {"status": "running"})

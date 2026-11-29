@@ -1047,9 +1047,9 @@ def compose_factors(
         raise ValueError("sweep_sizes must contain at least one positive size no larger than max_factors")
     required_size = max(requested_sizes)
     parent_snapshots = sorted({m["snapshot_id"] for m in run_manifests if m.get("snapshot_id")})
-    if snapshot_id is None and len(parent_snapshots) > 1:
-        raise ValueError("Factor runs use different snapshots; explicitly select a compatible composition snapshot")
-    snapshot_id = snapshot_id or (parent_snapshots[0] if parent_snapshots else None)
+    if snapshot_id is None and len(parent_snapshots) == 1:
+        snapshot_id = parent_snapshots[0]
+    # With mixed parents, the panel loader materializes one snapshot covering all candidate expressions.
     fields = expression_fields([candidate.backtest_expression for candidate in candidates])
     panel = load_panel_for_pool(source, codes, BacktestConfig(**dict(backtest_config)),
                                 pool_id=pool_id, fields=fields, snapshot_root=snapshot_root,
