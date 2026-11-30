@@ -19,7 +19,6 @@ const api = { ...poolApi, ...dataApi };
 
 /* ============ 股票池 ============ */
 
-const PREVIEW_PAGE_SIZE = 50;
 
 const EXCHANGE_LABELS: Record<string, string> = { SH: "沪市", SZ: "深市", BJ: "北交所", OTHER: "其他" };
 
@@ -89,6 +88,7 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
   const [openPool, setOpenPool] = useState<PoolInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [preview, setPreview] = useState<UniverseStocks | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -149,8 +149,8 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
       q: debounced.q,
       min_listed_days: debounced.min_listed_days,
       as_of: debounced.as_of || undefined,
-      limit: PREVIEW_PAGE_SIZE,
-      offset: (page - 1) * PREVIEW_PAGE_SIZE,
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
     };
     api.universeStocks(query)
       .then((data) => {
@@ -165,7 +165,7 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
         setPreviewLoading(false);
       });
     return () => { alive = false; };
-  }, [debounced, page, previewTick]);
+  }, [debounced, page, pageSize, previewTick]);
 
   // 当前筛选下的全部代码：用于跨页全选/反选。筛选变化后默认全选。
   useEffect(() => {
@@ -576,9 +576,12 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
                   rowSelection={previewRowSelection}
                   loading={previewLoading} scroll={{ x: 920 }}
                   pagination={{
-                    current: page, pageSize: PREVIEW_PAGE_SIZE, total: preview.total,
-                    showSizeChanger: false, showTotal: (total) => `共 ${total} 只`,
-                    onChange: setPage,
+                    current: page, pageSize, total: preview.total,
+                    showSizeChanger: true, pageSizeOptions: [20, 50, 100], showTotal: (total) => `共 ${total} 只`,
+                    onChange: (nextPage, nextSize) => {
+                      setPage(nextSize === pageSize ? nextPage : 1);
+                      setPageSize(nextSize);
+                    },
                   }}
                 />
                 <Text type="secondary">

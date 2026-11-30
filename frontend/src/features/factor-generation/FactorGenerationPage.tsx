@@ -26,6 +26,7 @@ type GenFormValues = {
   pool: string;
   fields?: string[];
   operators?: string[];
+  research?: DateRangeValue;
   train?: DateRangeValue;
   valid?: DateRangeValue;
   test?: DateRangeValue;
@@ -239,6 +240,9 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const loadedRunRef = useRef<string | null>(null);
+  const splitRequest = useRef(0);
+  const [splitting, setSplitting] = useState(false);
+  const [resetCount, setResetCount] = useState(0);
   const defaultsApplied = useRef(false);
   const splitsAppliedKey = useRef<string | null>(null);
 
@@ -332,13 +336,14 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
       minValidIcir: defaults.quality.min_valid_icir ?? 0.3,
       minIcir: defaults.quality.min_icir ?? 0.5,
     });
-  }, [defaultsApi.data, form]);
+  }, [defaultsApi.data, form, resetCount]);
 
   // 数据切分跟随股票池真实时间跨度：切换股票池后应用后端按比例切好的日期。
   useEffect(() => {
     const defaults = defaultsApi.data;
     if (!defaults) return;
     const key = JSON.stringify({
+      pool: selectedPool,
       source: defaults.split_source,
       window: defaults.pool_window,
       splits: defaults.splits,
@@ -348,11 +353,12 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
     const range = (value?: { cache_start: string; cache_end: string }) =>
       value ? [dayjs(value.cache_start), dayjs(value.cache_end)] : undefined;
     form.setFieldsValue({
+      research: [dayjs(defaults.pool_window?.start ?? defaults.splits.train.cache_start), dayjs(defaults.pool_window?.end ?? defaults.splits.test.cache_end)],
       train: range(defaults.splits.train),
       valid: range(defaults.splits.valid),
       test: range(defaults.splits.test),
     });
-  }, [defaultsApi.data, form]);
+  }, [defaultsApi.data, form, resetCount]);
 
   const pools = poolsApi.data?.pools ?? [];
 
@@ -705,17 +711,39 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
     if (!splitWindowStart || !splitWindowEnd) return false;
     return current.isBefore(splitWindowStart, "day") || current.isAfter(splitWindowEnd, "day");
   };
-  const splitRatioLabel = defaultsApi.data
-    ? ["train", "valid", "test"]
-        .map((name) => `${name} ${Math.round((defaultsApi.data?.split_ratios[name] ?? 0) * 100)}%`)
-        .join(" / ")
-    : "";
+  const divideResearch = async () => {
+    const range = form.getFieldValue("research");
+    const pool = form.getFieldValue("pool");
+    const horizon = form.getFieldValue("targetHorizon");
+    if (!pool || !range?.[0] || !range[1] || !Number.isInteger(horizon) || horizon < 1 || horizon > 60) return;
+    const request = ++splitRequest.current;
+    setSplitting(true);
+    try {
+      const result = await api.splitResearchWindow(pool, range[0].format("YYYY-MM-DD"), range[1].format("YYYY-MM-DD"), horizon);
+      if (splitRequest.current !== request) return;
+      for (const key of ["train", "valid", "test"] as const) {
+        form.setFieldValue(key, [dayjs(result[key].cache_start), dayjs(result[key].cache_end)]);
+      }
+    } catch (error) {
+      if (splitRequest.current === request) message.error(error instanceof Error ? error.message : "划分失败");
+    } finally {
+      if (splitRequest.current === request) setSplitting(false);
+    }
+  };
 
   return (
     <>
       <Row gutter={16} className="backtest-layout factor-generation-layout">
         <Col span={10}>
-          <Card title={<Space><RobotOutlined />PPO 生成参数</Space>} className="form-card">
+          <Card title={<Space><RobotOutlined />PPO 生成参数</Space>} extra={<Button disabled={active || !defaultsApi.data || defaultsApi.loading} onClick={() => {
+            splitRequest.current++;
+            setSplitting(false);
+            form.resetFields();
+            form.setFieldValue("pool", selectedPool);
+            defaultsApplied.current = false;
+            splitsAppliedKey.current = null;
+            setResetCount(value => value + 1);
+          }}>重置</Button>} className="form-card">
             {defaultsApi.error && (
               <Alert
                 type="error" showIcon className="note-action"
@@ -727,6 +755,14 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
             <Form
               form={form}
               layout="vertical"
+              onValuesChange={(changed) => {
+                if ("research" in changed || "targetHorizon" in changed || "pool" in changed) {
+                  splitRequest.current++;
+                  setSplitting(false);
+                  form.setFieldsValue({ train: undefined, valid: undefined, test: undefined });
+                  if (!("pool" in changed)) void divideResearch();
+                }
+              }}
               onFinish={submit}
               initialValues={{
                 name: `ppo_run_${dayjs().format("YYYYMMDD")}`,
@@ -807,19 +843,11 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                 <Col span={12}><Form.Item label="计算设备" name="device"><Select options={[{ value: "auto", label: "自动（优先 GPU）" }, { value: "cpu", label: "CPU" }, { value: "cuda", label: "CUDA (GPU)" }]} /></Form.Item></Col>
               </Row>
               <Divider orientation="left" plain>数据切分</Divider>
-              {splitWindow ? (
-                <Alert
-                  type="info" showIcon className="note-action"
-                  message={`已按股票池真实时间跨度 ${splitWindow.start} ~ ${splitWindow.end} 自动切分`}
-                  description={`${splitRatioLabel}；可手动调整，但日期必须落在该跨度内。`}
-                />
-              ) : defaultsApi.data?.warnings?.length ? (
-                <Alert
-                  type="warning" showIcon className="note-action"
-                  message="未取到股票池时间跨度，暂用配置默认切分"
-                  description={defaultsApi.data.warnings.join("；")}
-                />
-              ) : null}
+              <Alert type="info" showIcon message={`默认使用股票池的筛选窗口${splitWindow ? `（${splitWindow.start} 至 ${splitWindow.end}）` : ""}。修改研究范围或目标持有期后自动划分。相邻区间之间预留一个目标持有期，其余交易日按 train 60% / valid 20% / test 20% 分配。`} style={{ marginBottom: 12 }} />
+              <Form.Item label="研究范围" name="research">
+                <DatePicker.RangePicker className="full-width" disabled={defaultsApi.loading} disabledDate={disabledSplitDate} />
+              </Form.Item>
+              {splitting && <Text type="secondary" role="status">正在按交易日划分…</Text>}
               <Form.Item label="训练段 train" name="train" rules={[{ required: true, message: "请选择训练段" }]}><DatePicker.RangePicker className="full-width" disabledDate={disabledSplitDate} /></Form.Item>
               <Form.Item label="验证段 valid" name="valid" rules={[{ required: true, message: "请选择验证段" }]}><DatePicker.RangePicker className="full-width" disabledDate={disabledSplitDate} /></Form.Item>
               <Form.Item label="测试段 test" name="test" rules={[{ required: true, message: "请选择测试段" }]}><DatePicker.RangePicker className="full-width" disabledDate={disabledSplitDate} /></Form.Item>
@@ -842,7 +870,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
               <Button
                 size="large" block type="primary" htmlType="submit"
                 loading={submitting}
-                disabled={active || defaultsApi.loading || !!defaultsApi.error || pools.length === 0}
+                disabled={active || splitting || defaultsApi.loading || !!defaultsApi.error || pools.length === 0}
                 icon={<PlayCircleOutlined />}
               >
                 {active ? "生成中…" : "启动 PPO 因子生成"}
@@ -1168,17 +1196,19 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
           </Flex>
           <div style={{ maxHeight: 380, overflow: "auto" }}>
             {fieldsApi.error ? <Alert type="error" showIcon message={fieldsApi.error} /> : fieldsApi.loading ? <Skeleton active paragraph={{ rows: 6 }} /> : (
-              <Checkbox.Group value={fieldDraft} onChange={(values) => setFieldDraft(values as string[])} className="full-width">
-                <Flex vertical gap={6}>
+                <Flex vertical gap={6} className="full-width">
                   {visibleFields.map((field) => (
-                    <Checkbox key={field.value} value={field.value} disabled={field.expression === false}>
+                    <Checkbox key={field.value} checked={fieldDraft.includes(field.value)} disabled={field.expression === false}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setFieldDraft((draft) => checked ? [...draft, field.value] : draft.filter((value) => value !== field.value));
+                      }}>
                       <Text code>{field.name}</Text>
                       {field.value !== field.name && <Text type="secondary">（面板列 {field.value}）</Text>}
                       <Text type="secondary"> · {field.description}</Text>
                     </Checkbox>
                   ))}
                 </Flex>
-              </Checkbox.Group>
             )}
           </div>
         </Space>

@@ -411,6 +411,15 @@ def _normalize_generation_splits(
             raise make_error(status_code=422, detail=f"{left}/{right} 隔离不足，至少保留 target_horizon={horizon} 个交易日；运行时还会校验实际交易日")
     return splits, warnings
 
+def split_research_window(pool_id: str, start: date, end: date, horizon: int) -> Dict[str, Any]:
+    manifest, _, _ = _generation_pool_source(pool_id)
+    window = _pool_generation_window(manifest)
+    if start > end or (window and (start < window[0] or end > window[1])):
+        raise make_error(status_code=422, detail="请选择股票池时间跨度内有效的研究范围")
+    ratios = _generation_split_ratios(_factor_generation_defaults())
+    return _generation_splits_for_window(start, end, ratios, horizon)
+
+
 def get_factor_generation_defaults(pool_id: Optional[str] = None) -> Dict[str, Any]:
     """因子生成页的默认参数；传 pool_id 时切分日期跟随股票池真实时间跨度。"""
     config = _factor_generation_defaults()

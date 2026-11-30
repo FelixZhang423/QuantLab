@@ -59,6 +59,8 @@ export const generationApi = {
     apiGet<FactorGenerationDefaults>(
       withQuery("/api/factor-generations/defaults", { pool_id: poolId }),
     ),
+  splitResearchWindow: (pool_id: string, start: string, end: string, horizon: number) =>
+    apiGet<Record<string, FactorGenerationSplit>>(withQuery("/api/factor-generations/splits", { pool_id, start, end, horizon })),
   createFactorGeneration: (payload: FactorGenerationRequest) =>
     apiPost<FactorGenerationResponse>("/api/factor-generations", payload),
 };

@@ -1793,6 +1793,32 @@ def test_factor_generation_defaults_follow_pool_time_span(master):
     assert defaults["warnings"] == []
 
 
+def test_split_research_window_uses_actual_sessions_and_pool_bounds(master):
+    from datetime import date
+
+    _write_manual_pool(
+        common.POOLS_ROOT,
+        selection_start="2024-01-01",
+        selection_end="2024-12-31",
+    )
+    dates = pd.date_range("2024-02-01", "2024-05-31", freq="D").strftime("%Y-%m-%d").tolist()
+
+    splits = generation_service.split_research_window(
+        "pool_company", date(2024, 2, 1), date(2024, 5, 31), 5
+    )
+
+    assert splits["train"]["cache_start"] == dates[0]
+    assert splits["test"]["cache_end"] == dates[-1]
+    for left, right in [("train", "valid"), ("valid", "test")]:
+        assert dates.index(splits[right]["cache_start"]) - dates.index(splits[left]["cache_end"]) - 1 == 5
+
+    with pytest.raises(DomainError) as excinfo:
+        generation_service.split_research_window(
+            "pool_company", date(2023, 12, 1), date(2024, 2, 1), 5
+        )
+    assert excinfo.value.status_code == 422
+
+
 def test_factor_generation_defaults_without_pool_use_config(master):
     defaults = generation_service.get_factor_generation_defaults()
 
