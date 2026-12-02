@@ -23,6 +23,7 @@ const StocksPage = lazy(() => import("../features/data-browser").then((m) => ({ 
 const OperatorsPage = lazy(() => import("../features/data-browser").then((m) => ({ default: m.OperatorsPage })));
 const PoolsPage = lazy(() => import("../features/pools").then((m) => ({ default: m.PoolsPage })));
 const FactorGenerationPage = lazy(() => import("../features/factor-generation").then((m) => ({ default: m.FactorGenerationPage })));
+const FactorLibraryPage = lazy(() => import("../features/factor-library/FactorLibraryPage").then((m) => ({ default: m.FactorLibraryPage })));
 const FactorBacktestPage = lazy(() => import("../features/factor-backtest").then((m) => ({ default: m.FactorBacktestPage })));
 const ManualBacktestPage = lazy(() => import("../features/manual-backtest").then((m) => ({ default: m.ManualBacktestPage })));
 const CompositionPage = lazy(() => import("../features/composition").then((m) => ({ default: m.CompositionPage })));
@@ -56,7 +57,10 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
       { key: "stocks", label: "股票预览" },
       { key: "pools", label: "股票池创建" },
     ] },
-    { key: "factor_generation", icon: <ExperimentOutlined />, label: "因子生成" },
+    { key: "research", icon: <ExperimentOutlined />, label: "因子研究", children: [
+      { key: "factor_generation", label: "因子生成" },
+      { key: "factor_library", label: "因子库" },
+    ] },
     { key: "backtest-group", icon: <AreaChartOutlined />, label: "策略回测", children: [
       { key: "factor_backtest", label: "批量回测" },
       { key: "backtest", label: "单因子回测" },
@@ -81,6 +85,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     stocks: { title: "股票预览", subtitle: "公司 ClickHouse 股票行情概览" },
     operators: { title: "操作符", subtitle: "Brain 风格表达式算子" },
     pools: { title: "股票池创建", subtitle: "创建与查看命名股票池" },
+    factor_library: { title: "因子库", subtitle: "按股票池检索因子、选股偏好与解读" },
     factor_generation: { title: "因子生成", subtitle: "PPO 自动搜索可解释因子表达式" },
     factor_backtest: { title: "批量回测", subtitle: "批量回测合格因子" },
     composition_results: { title: "组合结果", subtitle: "查看历史组合、回测表现与选股明细" },
@@ -105,9 +110,10 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     stocks: <StocksPage />,
     operators: <OperatorsPage />,
     pools: <PoolsPage navigate={navigatePages} />,
-    factor_generation: <FactorGenerationPage initialRunId={selectedRunKey} navigate={navigatePages} />,
-    factor_backtest: <FactorBacktestPage navigate={navigatePages} />,
-    composition: <CompositionPage key="composition" navigate={navigatePages} />,
+    factor_library: <FactorLibraryPage key={page === "factor_library" ? selectedRunKey ?? "factors" : "factors"} initialTab={page === "factor_library" ? selectedRunKey : undefined} navigate={navigatePages} />,
+    factor_generation: <FactorGenerationPage key={page === "factor_generation" ? selectedRunKey ?? "generation" : "generation"} initialRunId={page === "factor_generation" ? selectedRunKey : undefined} navigate={navigatePages} />,
+    factor_backtest: <FactorBacktestPage initialSelection={page === "factor_backtest" && selectedRunKey ? JSON.parse(selectedRunKey) : undefined} navigate={navigatePages} />,
+    composition: <CompositionPage initialSelection={page === "composition" && selectedRunKey ? JSON.parse(selectedRunKey) : undefined} key="composition" navigate={navigatePages} />,
     composition_results: <CompositionPage key={selectedRunKey ?? "composition_results"} resultsOnly initialResult={page === "composition_results" && selectedRunKey ? JSON.parse(selectedRunKey) : undefined} navigate={navigatePages} />,
     users: <UsersPage />,
     audit: <AuditPage />,
@@ -117,7 +123,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     <Layout className="app-shell">
       <Sider width={220} collapsedWidth={72} collapsed={collapsed} className="app-sider">
         <div className="sider-brand"><Brand light /></div>
-        <Menu theme="dark" mode="inline" selectedKeys={[page]} defaultOpenKeys={["data", "stock-group", "backtest-group", "composition-group"]} items={menuItems} onClick={({ key }) => { if (["tasks", "backtest", "result", "data_overview", "fields", "stocks", "operators", "pools", "factor_generation", "factor_backtest", "composition", "composition_results", "users", "audit"].includes(key)) navigate(key as Page); }} />
+        <Menu theme="dark" mode="inline" selectedKeys={[page]} defaultOpenKeys={["data", "stock-group", "research", "backtest-group", "composition-group"]} items={menuItems} onClick={({ key }) => { if (["tasks", "backtest", "result", "data_overview", "fields", "stocks", "operators", "pools", "factor_library", "factor_generation", "factor_backtest", "composition", "composition_results", "users", "audit"].includes(key)) navigate(key as Page); }} />
         <div className="sider-version">{!collapsed && <Text>QuantLab Prototype</Text>}<Tag>v0.9</Tag></div>
       </Sider>
       <Layout>

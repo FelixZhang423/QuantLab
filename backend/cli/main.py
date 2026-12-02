@@ -97,13 +97,17 @@ def generate_factors_cmd(args: argparse.Namespace) -> None:
 
 def confirm_factors_cmd(args: argparse.Namespace) -> None:
     from custom_bt.factor_confirmation import confirm_factor_run
+    from config.settings import JOBS_ROOT
+    from workers.job_dispatcher import schedule_confirmed_interpretation
     cfg = _load_config(args.config) if args.config else {}
     run_dir = Path(args.factor_run).expanduser()
     if not run_dir.is_absolute():
         run_dir = (_resolve_path(cfg.get("factor_runs_root", str(FACTOR_RUNS_ROOT)), args.config)
                    if args.config else FACTOR_RUNS_ROOT) / run_dir
     root = _resolve_path(cfg.get("snapshot_root", str(SNAPSHOT_ROOT)), args.config) if args.config else SNAPSHOT_ROOT
-    print(json.dumps(confirm_factor_run(run_dir, snapshot_root=root), ensure_ascii=False, indent=2))
+    result = confirm_factor_run(run_dir, snapshot_root=root)
+    schedule_confirmed_interpretation(JOBS_ROOT, run_dir, result)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def backtest_factors_cmd(args: argparse.Namespace) -> None:

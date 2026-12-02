@@ -277,12 +277,21 @@ def test_pool_job_defaults_to_company_and_rejects_local(tmp_path):
 
 def test_confirmation_operation_dispatches_without_changing_thresholds(tmp_path, monkeypatch):
     calls = []
+    spawned = []
     def confirm_factor_run(**options):
         calls.append(options)
         options["progress_callback"]({"processed": 1})
-        return {"status": "finished", "confirmed_count": 1}
+        return {"status": "finished", "confirmed_count": 1, "run_id": "frozen_run"}
+
+    def spawn(job_dir):
+        assert json.loads((job / "status.json").read_text("utf-8"))["status"] == "finished"
+        spawned.append(json.loads((job_dir / "platform_job.json").read_text("utf-8")))
+
     monkeypatch.setattr("custom_bt.factor_confirmation.confirm_factor_run", confirm_factor_run)
+    monkeypatch.setattr("workers.job_dispatcher.spawn_platform_job", spawn)
     job = create_platform_job(tmp_path, "confirm_factors", {"factor_run_dir": "frozen_run"})
     result = run_platform_job(job)
     assert result["confirmed_count"] == 1
     assert calls[0]["factor_run_dir"] == "frozen_run"
+    assert spawned[0]["operation"] == "interpret_factors"
+    assert spawned[0]["payload"]["run_id"] == "frozen_run"

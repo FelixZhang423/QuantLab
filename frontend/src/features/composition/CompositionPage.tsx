@@ -1,3 +1,4 @@
+import { runsWithSelection, type LibrarySelection } from "../factor-library/selection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Descriptions, Divider, Empty, Flex,
@@ -87,17 +88,17 @@ const BLOCKED_LABELS: Record<string, string> = {
   next_open_limit_up: "下一交易日涨停",
 };
 
-export function CompositionPage({ navigate, initialResult, resultsOnly = false }: { navigate: PageNav; initialResult?: [string, string | null, string[]?]; resultsOnly?: boolean }) {
+export function CompositionPage({ navigate, initialResult, initialSelection, resultsOnly = false }: { navigate: PageNav; initialSelection?: LibrarySelection; initialResult?: [string, string | null, string[]?]; resultsOnly?: boolean }) {
 
-  const [poolId, setPoolId] = useState<string | undefined>(initialResult?.[0]);
+  const [poolId, setPoolId] = useState<string | undefined>(initialSelection?.poolId ?? initialResult?.[0]);
   const [resultRunIds, setResultRunIds] = useState(initialResult?.[2] ?? []);
-  const [runIds, setRunIds] = useState<string[]>([]);
-  const [selectionMode, setSelectionMode] = useState<SelectionMode>("auto");
+  const [runIds, setRunIds] = useState<string[]>(initialSelection?.runIds ?? []);
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>(initialSelection ? "manual" : "auto");
   const [maxFactors, setMaxFactors] = useState(20);
   const [sizes, setSizes] = useState<number[]>([5, 10, 20]);
   const [mutualIc, setMutualIc] = useState(0.8);
   const [zClip, setZClip] = useState<number | null>(3);
-  const [selectedFactorIds, setSelectedFactorIds] = useState<string[]>([]);
+  const [selectedFactorIds, setSelectedFactorIds] = useState<string[]>(initialSelection?.factorIds ?? []);
   const [topK, setTopK] = useState(50);
   const [maxWeight, setMaxWeight] = useState(0.03);
   const [rebalance, setRebalance] = useState<RebalanceFreq>("1D");
@@ -115,7 +116,7 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
   const [refreshSignalDate, setRefreshSignalDate] = useState<Dayjs | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const finishedRef = useRef<string | null>(null);
-  const lastPoolRef = useRef<string | null>(initialResult?.[0] ?? null);
+  const lastPoolRef = useRef<string | null>(initialSelection?.poolId ?? initialResult?.[0] ?? null);
 
   const poolsApi = useApiData(api.pools);
   const pools = useMemo(() => poolsApi.data?.pools ?? [], [poolsApi.data]);
@@ -127,7 +128,7 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
 
   const runsApi = useApiData(
     () => (poolId
-      ? api.factorRuns(poolId)
+      ? runsWithSelection(poolId, initialSelection)
       : Promise.resolve({ total: 0, runs: [] as FactorRunSummary[] })),
     [poolId],
   );
@@ -153,12 +154,13 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
   }, [poolId]);
 
   useEffect(() => {
+    if (!runsApi.data || runsApi.loading) return;
     setRunIds((current) => {
       const allowed = new Set(usableRuns.map((run) => run.run_id));
       const kept = current.filter((id) => allowed.has(id));
       return kept.length === current.length ? current : kept;
     });
-  }, [usableRuns]);
+  }, [usableRuns, runsApi.data, runsApi.loading]);
 
   useEffect(() => {
     if (runIds.length === 0 && usableRuns.length === 1) {
@@ -167,8 +169,10 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
   }, [runIds.length, usableRuns]);
 
   const runKey = useMemo(() => [...runIds].sort().join("|"), [runIds]);
+  const previousRunKey = useRef(runKey);
   useEffect(() => {
-    if (resultsOnly) return;
+    if (resultsOnly || previousRunKey.current === runKey) return;
+    previousRunKey.current = runKey;
     setSelectedFactorIds([]);
     setCompositionId(null);
     setActiveSize(null);

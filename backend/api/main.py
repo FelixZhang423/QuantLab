@@ -13,6 +13,7 @@ from api.routers import (
     data,
     factor_backtest,
     factor_generation,
+    factor_library,
     jobs,
     manual_backtest,
     pools,
@@ -39,7 +40,7 @@ def health() -> Dict[str, Any]:
 
 
 app.include_router(auth.router)
-for business_router in (data, pools, jobs, factor_generation, factor_backtest, composition, manual_backtest, results):
+for business_router in (data, pools, jobs, factor_generation, factor_library, factor_backtest, composition, manual_backtest, results):
     app.include_router(business_router.router, dependencies=[
         Depends(auth.require_user), Depends(auth.require_write_header),
     ])

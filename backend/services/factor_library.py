@@ -1,0 +1,101 @@
+"""Read the library from published run artifacts and their MySQL replicas."""
+import logging
+from collections import defaultdict
+
+import common
+from custom_bt.factor_classification import CATEGORIES, canonical, classify
+from custom_bt.factor_backtest import factor_id
+from custom_bt.factor_interpretation import interpretation_complete
+from repositories import factor_library_store as store
+from workers.job_dispatcher import start_factor_interpretation
+
+
+def start_backfill(pool_id=""):
+    job_dir = start_factor_interpretation(common.JOBS_ROOT, {"pool_id": pool_id})
+    return {"job_id": job_dir.name, "status": "queued", "operation": "interpret_factors"}
+
+
+def save_review(expression, direction, category, preference, name="", calculation="", economic_meaning=""):
+    fields = {"category": category, "preference": preference, "name": name,
+              "calculation": calculation, "economic_meaning": economic_meaning}
+    store.save_annotations(common.VAR_ROOT, "human", {
+        (canonical(expression), direction): {key: value for key, value in fields.items() if value},
+    })
+
+
+def _with_interpretation(info, annotations, key):
+    model = annotations.get((*key, "model"))
+    human = annotations.get((*key, "human"))
+    for item, source in ((model, "模型建议"), (human, "人工复核")):
+        if item:
+            info.update({field: item[field] for field in ("name", "category", "preference", "calculation", "economic_meaning")
+                         if item.get(field)})
+            info["source"] = source
+    ready = interpretation_complete(info)
+    direction_text = {
+        -1: "训练集 IC 为负，因此反向使用。",
+        0: "训练集 IC 缺少明确方向依据。",
+        1: "训练集 IC 为正，因此正向使用。",
+    }[key[1]]
+    calculation = info.get("calculation", "")
+    meaning = info.get("economic_meaning", "")
+    if calculation and calculation[-1] not in "。！？.!?":
+        calculation += "。"
+    return {**info, "name": info.get("name", ""), "calculation": info.get("calculation", ""),
+            "economic_meaning": meaning, "direction_text": direction_text,
+            "explanation": calculation + direction_text + meaning if ready else "",
+            "interpretation_status": "ready" if ready else "pending"}
+
+
+def library(pool_id=None, run_id=None, category=None, q="", scope="confirmed", offset=0, limit=20):
+    manifests, warnings = store.load_runs(common.FACTOR_RUNS_ROOT, pool_id, scope)
+    try:
+        annotations = store.load_annotations(common.VAR_ROOT)
+    except Exception:
+        logging.getLogger(__name__).warning("因子解读读取失败", exc_info=True)
+        warnings.append("因子解读与人工复核暂时无法读取。")
+        annotations = {}
+    rows, runs = [], []
+    counts = defaultdict(set)
+    for rid, m in sorted(manifests.items(), key=lambda item: str(item[1].get("created_at") or ""), reverse=True):
+        confirmed = (m.get("confirmed_factors") or []) if m.get("confirmation_status") == "finished" else []
+        candidates = m.get("candidate_factors") or []
+        decisions = {record.get("factor_id"): record for record in (m.get("test_evaluations") or [])}
+        runs.append({"run_id": rid, "pool_id": m.get("pool_id"), "created_at": m.get("created_at"),
+                     "candidate_count": len(candidates), "confirmed_count": len(confirmed),
+                     "confirmation_status": m.get("confirmation_status") or "pending", "target_horizon": m.get("target_horizon")})
+        groups = [(confirmed, True)]
+        if scope == "all":
+            groups.extend([(candidates, False), (m.get("historical_factors") or [], False)])
+        seen = set()
+        for records, is_confirmed in groups:
+            for index, record in enumerate(records, 1):
+                expr = record.get("expression") or ""
+                fid = record.get("factor_id") or factor_id(index, expr)
+                if fid in seen:
+                    continue
+                seen.add(fid)
+                info = classify(record)
+                legacy = (m.get("factor_classifications") or {}).get(fid)
+                if legacy:
+                    info.update({key: legacy[key] for key in ("category", "preference", "source") if legacy.get(key)})
+                direction = info["direction"] if info["training_ic"] not in (None, 0) else 0
+                info = _with_interpretation(info, annotations, (info["interpretation_expression"], direction))
+                if is_confirmed:
+                    counts[info["category"]].add(info["canonical_expression"])
+                if (category and category != info["category"]) or (run_id and run_id != rid):
+                    continue
+                if q.casefold() not in " ".join((expr, fid, info["canonical_expression"], info["name"],
+                                                info["preference"], info["explanation"])).casefold():
+                    continue
+                segments = record.get("segments") or {}
+                decision = decisions.get(fid) or {}
+                test = segments.get("test") or decision.get("test") or {}
+                rows.append({"run_id":rid, "pool_id":m.get("pool_id"), "factor_id":fid, "expression":expr,
+                             "created_at":m.get("created_at"), "local_available":m["local_available"], **info,
+                             "direction":direction, "confirmed":is_confirmed,
+                             "confirmation_status":"confirmed" if is_confirmed else "rejected" if decision.get("confirmed") is False else "pending",
+                             "validation_ic":(segments.get("valid") or {}).get("ic"),
+                             "test_ic":test.get("ic")})
+    return common._sanitize({"rows":rows[offset:offset+limit], "total":len(rows), "runs":runs, "warnings":warnings,
+                             "categories":[{"name":c,"description":d,"count":len(counts[c])} for c,d in CATEGORIES.items()]})

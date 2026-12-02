@@ -1,3 +1,4 @@
+import { runsWithSelection, type LibrarySelection } from "../factor-library/selection";
 import { qualificationReason } from "./validity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -40,9 +41,9 @@ const formatFraction = (value: unknown, digits = 2): string => {
   return number == null ? "—" : `${(number * 100).toFixed(digits)}%`;
 };
 
-export function FactorBacktestPage({ navigate }: { navigate: PageNav }) {
+export function FactorBacktestPage({ navigate, initialSelection }: { navigate: PageNav; initialSelection?: LibrarySelection }) {
   const [form] = Form.useForm<FactorBacktestFormValues>();
-  const runsApi = useApiData(api.factorRuns);
+  const runsApi = useApiData(() => runsWithSelection(undefined, initialSelection));
   const poolsApi = useApiData(api.pools);
   // 全部运行都展示；MySQL-only 记录保留在列表中但置灰，提示本机缺少运行目录。
   const runs = useMemo(() => runsApi.data?.runs ?? [], [runsApi.data]);
@@ -50,7 +51,8 @@ export function FactorBacktestPage({ navigate }: { navigate: PageNav }) {
     () => runs.filter(isConfirmedRun),
     [runs],
   );
-  const [runId, setRunId] = useState<string | undefined>();
+  const [runId, setRunId] = useState<string | undefined>(initialSelection?.runIds[0]);
+  const libraryDraft = useRef(initialSelection);
   const [selected, setSelected] = useState<React.Key[]>([]);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [factorPage, setFactorPage] = useState(1);
@@ -61,6 +63,7 @@ export function FactorBacktestPage({ navigate }: { navigate: PageNav }) {
   const { job, error: jobError, polling } = useJobPolling(jobId);
 
   useEffect(() => {
+    if (!runsApi.data) return;
     if (availableRuns.length === 0) {
       setRunId(undefined);
       return;
@@ -68,7 +71,7 @@ export function FactorBacktestPage({ navigate }: { navigate: PageNav }) {
     if (!runId || !availableRuns.some((run) => run.run_id === runId)) {
       setRunId(availableRuns[0].run_id);
     }
-  }, [availableRuns, runId]);
+  }, [availableRuns, runId, runsApi.data]);
 
   const runDetailApi = useApiData(
     () => (runId ? api.factorRun(runId) : Promise.resolve(null)),
@@ -90,7 +93,14 @@ export function FactorBacktestPage({ navigate }: { navigate: PageNav }) {
   );
   useEffect(() => {
     // 切换运行/首次加载后默认全选；用户取消勾选不会被轮询覆盖
-    setSelected(factors.map((factor) => factor.factor_id));
+    const ids = factors.map(factor => factor.factor_id);
+    const draft = libraryDraft.current;
+    if (draft && runDetail?.run_id === draft.runIds[0]) {
+      setSelected(ids.filter(id => draft.factorIds.includes(id)));
+      libraryDraft.current = undefined;
+    } else {
+      setSelected(ids);
+    }
     setCategoryFilter("all");
     setFactorPage(1);
   }, [factors]);

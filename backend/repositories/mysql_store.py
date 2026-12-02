@@ -210,6 +210,26 @@ def _connect(settings: MySQLSettings):
 
 _TABLE_DDL: Tuple[str, ...] = (
     """
+    CREATE TABLE IF NOT EXISTS factor_interpretations (
+        expression_hash BINARY(32) NOT NULL,
+        direction TINYINT NOT NULL,
+        source VARCHAR(8) NOT NULL,
+        expression TEXT NOT NULL,
+        payload JSON NOT NULL,
+        PRIMARY KEY (expression_hash, direction, source)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS factor_classification_reviews (
+        expression_hash BINARY(32) NOT NULL,
+        direction TINYINT NOT NULL,
+        expression TEXT NOT NULL,
+        category VARCHAR(64) NOT NULL,
+        preference VARCHAR(300) NOT NULL,
+        PRIMARY KEY (expression_hash, direction)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+    """
     CREATE TABLE IF NOT EXISTS pools (
         pool_id VARCHAR(191) NOT NULL,
         name VARCHAR(191) NOT NULL,
@@ -1287,11 +1307,37 @@ def _factor_run_db_row(row: Mapping[str, Any], *, include_raw: bool = False) -> 
     return item
 
 
+def fetch_factor_interpretations(settings):
+    with _connection(settings) as conn, conn.cursor() as cur:
+        cur.execute("SELECT expression,direction,category,preference FROM factor_classification_reviews")
+        result = {(row["expression"], row["direction"], "human"): {
+            "category": row["category"], "preference": row["preference"],
+        } for row in cur.fetchall()}
+        cur.execute("SELECT expression,direction,source,payload FROM factor_interpretations")
+        result.update({(row["expression"], row["direction"], row["source"]): json.loads(row["payload"])
+                       for row in cur.fetchall()})
+        return result
+
+
+def save_factor_interpretations(settings, source, annotations):
+    import hashlib
+    rows = [(hashlib.sha256(expression.encode("utf-8")).digest(), direction, source, expression, _json_text(payload))
+            for (expression, direction), payload in annotations.items()]
+    update = "payload=payload" if source == "model" else "payload=JSON_MERGE_PATCH(payload,VALUES(payload))"
+    with _connection(settings) as conn, conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO factor_interpretations (expression_hash,direction,source,expression,payload) "
+            f"VALUES (%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE {update}",
+            rows,
+        )
+
+
 def fetch_factor_runs(
     pool_id: Optional[str] = None,
     *,
     limit: int = 100,
     offset: int = 0,
+    include_raw: bool = False,
     settings: MySQLSettings | None = None,
 ) -> List[Dict[str, Any]]:
     """按完成时间倒序读取因子运行记录（含训练元数据）。"""
@@ -1311,7 +1357,7 @@ def fetch_factor_runs(
         with conn.cursor() as cur:
             cur.execute(sql, tuple(params))
             rows = cur.fetchall()
-    return [_factor_run_db_row(row) for row in rows]
+    return [_factor_run_db_row(row, include_raw=include_raw) for row in rows]
 
 
 def fetch_factor_run(run_id: str, *, settings: MySQLSettings | None = None) -> Optional[Dict[str, Any]]:

@@ -8,6 +8,7 @@ export type Page =
   | "stocks"
   | "operators"
   | "pools"
+  | "factor_library"
   | "factor_generation"
   | "factor_backtest"
   | "composition"

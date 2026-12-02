@@ -20,6 +20,7 @@ const operations: Record<string, string> = {
   create_pool: "股票池创建",
   generate_factors: "因子生成",
   confirm_factors: "因子确认",
+  interpret_factors: "因子解读",
   backtest_factors: "批量回测",
   manual_backtest: "单因子回测",
   compose_factors: "组合选股",
@@ -94,6 +95,9 @@ export function TaskWorkspace({ navigate }: { navigate: PageNav }) {
     }
     if (job.result.run_id && ["generate_factors", "confirm_factors"].includes(job.operation)) {
       return <Button type="link" onClick={() => navigate("factor_generation", undefined, job.result.run_id)}>查看生成结果</Button>;
+    }
+    if (job.operation === "interpret_factors") {
+      return <Button type="link" onClick={() => navigate("factor_library")}>查看因子库</Button>;
     }
     return null;
   };

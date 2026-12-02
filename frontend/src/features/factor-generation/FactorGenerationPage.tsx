@@ -9,13 +9,15 @@ import { CopyOutlined, HistoryOutlined, LoadingOutlined, PlusOutlined, PlayCircl
 const { Text } = Typography;
 import dayjs, { type Dayjs } from "dayjs";
 import { confirmationRow } from "./confirmation";
+import { asNumber, fmtInteger, fmtNumber, fmtPercent, segmentOf } from "./metrics";
+import { RunConfirmation } from "./RunConfirmation";
 import { CATEGORY_META, FACTOR_CATEGORIES, classifyFactor, type FactorCategoryKey } from "../../shared/domain/factorCategories";
 import { fieldCategory } from "../../shared/domain/fieldCategories";
 import { FilterChips } from "../../components/FilterChips";
 import type { PageNav } from "../../app/navigation";
 import {
   api, useApiData, useJobPolling,
-  type AcceptedFactor, type FactorGenerationResponse, type FactorRunDetail, type FactorRunSummary,
+  type AcceptedFactor, type FactorGenerationResponse, type FactorRunDetail,
   type FieldInfo, type OperatorInfo, type PoolInfo,
 } from "../../api/client";
 
@@ -75,151 +77,12 @@ const FIELD_PERIOD_LABELS: Record<string, string> = {
 
 const HiddenValue = () => null;
 
-const asNumber = (value: unknown, fallback = 0): number => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-};
-
-const fmtDuration = (seconds: number | null | undefined): string => {
-  if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return "—";
-  const total = Math.max(0, Math.round(Number(seconds)));
-  if (total < 60) return `${total} 秒`;
-  const minutes = Math.floor(total / 60);
-  if (minutes < 60) return `${minutes} 分 ${total % 60} 秒`;
-  return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分`;
-};
-
-const fmtDateTime = (value: string | null | undefined): string =>
-  value ? String(value).replace("T", " ").slice(0, 19) : "—";
-
-const fmtInteger = (value: number | null | undefined): string =>
-  value === null || value === undefined || !Number.isFinite(Number(value))
-    ? "—"
-    : Number(value).toLocaleString();
-
-const splitDaysLabel = (run: FactorRunSummary): string =>
-  run.split_days
-    ? Object.entries(run.split_days).map(([name, days]) => `${name} ${days}`).join(" · ")
-    : "—";
-
-const storageLabel = (storage?: string | null): string => {
-  if (storage === "mysql+local") return "MySQL+本地";
-  if (storage === "mysql") return "MySQL";
-  return "本地";
-};
-
-/** 可接受因子与确认结果分别展示；测试集只由独立确认任务评估。 */
-function RunFactorPreview({ runId }: { runId: string }) {
-  const detailApi = useApiData(() => api.factorRun(runId), [runId]);
-  const confirmed = detailApi.data?.confirmed_factors ?? [];
-  const historical = detailApi.data?.historical_factors ?? [];
-  const factors = [
-    ...(detailApi.data?.candidate_factors ?? []).map((factor) =>
-      confirmationRow(factor, detailApi.data)),
-    ...historical.map((factor) => ({ ...factor, phase: "historical", confirmationText: "旧规则接受，未按当前门槛确认" })),
-  ];
-  const columns: TableColumnsType<AcceptedFactor & { phase: string; confirmationText: string }> = [
-    { title: "状态", width: 110, render: (_, record) => <Tag color={record.phase === "confirmed" ? "green" : record.phase === "historical" ? "default" : "blue"}>{record.phase === "confirmed" ? "合格" : record.phase === "historical" ? "旧规则接受" : "可接受因子"}</Tag> },
-    {
-      title: "表达式", dataIndex: "expression", width: 300,
-      render: (value: string) => <Text code copyable>{value}</Text>,
-    },
-    {
-      title: "Score", dataIndex: "score", width: 80, align: "right",
-      sorter: (a, b) => asNumber(a.score) - asNumber(b.score),
-      render: (value: number | null) => fmtNumber(value),
-    },
-    { title: "训练 IC", width: 85, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "train")?.ic) },
-    { title: "验证 IC", width: 85, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "valid")?.ic) },
-    { title: "测试 IC", width: 85, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "test")?.ic) },
-    { title: "测试 RankIC", width: 100, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "test")?.rank_ic) },
-    { title: "测试 ICIR", width: 100, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "test")?.icir) },
-    { title: "测试覆盖率", width: 100, align: "right", render: (_, record) => fmtPercent(segmentOf(record, "test")?.coverage) },
-    { title: "测试有效天数", width: 110, align: "right", render: (_, record) => fmtInteger(segmentOf(record, "test")?.valid_days) },
-    { title: "确认结果", dataIndex: "confirmationText", width: 260 },
-    { title: "训练 ICIR", width: 100, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "train")?.icir, 2) },
-    { title: "覆盖率", width: 90, align: "right", render: (_, record) => fmtPercent(segmentOf(record, "train")?.coverage) },
-  ];
-  if (detailApi.loading) {
-    return <Spin size="small" tip="读取已存储的因子…"><div style={{ height: 48 }} /></Spin>;
-  }
-  if (detailApi.error) {
-    return <Alert type="warning" showIcon message="读取运行因子失败" description={detailApi.error} />;
-  }
-  if (factors.length === 0) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本次运行没有可接受因子" />;
-  }
-  return (
-    <Space direction="vertical" size={8} className="full-width">
-      <Text type="secondary">
-        可接受因子 {factors.length - historical.length} 个 · 合格 {confirmed.length} 个 · 旧规则接受 {historical.length} 个
-        {detailApi.data?.local_available === false
-          ? "（来自 MySQL factors 表）"
-          : "（candidate / confirmed 两阶段记录）"}
-      </Text>
-      {historical.length > 0 && <Alert type="info" showIcon message="历史因子仅按旧规则接受，未按当前质量门槛及测试集确认，不计入当前可接受或合格因子。" />}
-      <RunConfirmation runId={runId} onComplete={detailApi.reload} />
-      <Table
-        rowKey="factor_id"
-        size="small"
-        columns={columns}
-        dataSource={factors}
-        pagination={{ pageSize: 5, showSizeChanger: false }}
-        scroll={{ x: 1750 }}
-      />
-    </Space>
-  );
-}
-
-function RunConfirmation({ runId, onComplete }: { runId: string; onComplete: () => void }) {
-  const detail = useApiData(() => api.factorRun(runId), [runId]);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const { job, error, polling } = useJobPolling(jobId);
-  const finished = useRef<string | null>(null);
-  useEffect(() => {
-    if (!jobId || job?.status !== "finished" || finished.current === jobId) return;
-    finished.current = jobId;
-    detail.reload();
-    onComplete();
-  }, [jobId, job?.status, detail.reload, onComplete]);
-  const submit = async () => {
-    setSubmitting(true);
-    try { const result = await api.confirmFactorRun(runId); setJobId(result.job_id); }
-    catch (err) { message.error(err instanceof Error ? err.message : String(err)); }
-    finally { setSubmitting(false); }
-  };
-  const run = detail.data;
-  return <Space direction="vertical" size={4}>
-    <Text>可接受因子 {run?.candidate_count ?? 0} · 合格 {run?.confirmed_count ?? 0} · {run?.confirmation_status ?? "pending"}</Text>
-    {run?.confirmation_status === "finished" && <Text type="secondary">未通过测试确认 {Math.max(0, (run.candidate_count ?? 0) - (run.confirmed_count ?? 0))} 个；测试结果已保存，不会在回测时重新评估。</Text>}
-    <Button onClick={submit} loading={submitting || polling}
-      disabled={!run || run.local_available === false || (run.candidate_count ?? 0) === 0 || (run.confirmation_status === "finished" || run.confirmation_status === "running") || run.manifest.generation_status !== "finished"}>
-      {run?.confirmation_status === "finished" ? "测试集确认已完成" : "因子确认（一次性测试集评估）"}
-    </Button>
-    {(error || job?.status === "failed") && <Text type="danger">{error ?? job?.message}</Text>}
-    {job && <Text type="secondary">{job.message}</Text>}
-  </Space>;
-}
-
-const fmtNumber = (value: number | null | undefined, digits = 3) =>
-  value === null || value === undefined || !Number.isFinite(Number(value))
-    ? "—"
-    : Number(value).toFixed(digits);
-
-const fmtPercent = (value: number | null | undefined, digits = 1) =>
-  value === null || value === undefined || !Number.isFinite(Number(value))
-    ? "—"
-    : `${(Number(value) * 100).toFixed(digits)}%`;
-
 const formatElapsed = (ms: number) => {
   const totalSeconds = Math.max(0, Math.round(ms / 1000));
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
 };
-
-const segmentOf = (row: AcceptedFactor, name: string) => row.segments?.[name];
 
 function poolOptions(pools: PoolInfo[]) {
   return pools.map((pool) => ({
@@ -233,13 +96,9 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   const [jobId, setJobId] = useState<string | null>(null);
   const [submission, setSubmission] = useState<FactorGenerationResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [runDetail, setRunDetail] = useState<FactorRunDetail | null>(null);
-  const [runError, setRunError] = useState<string | null>(null);
-  const [runLoading, setRunLoading] = useState(false);
   const [runId, setRunId] = useState<string | null>(initialRunId ?? null);
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const loadedRunRef = useRef<string | null>(null);
   const splitRequest = useRef(0);
   const [splitting, setSplitting] = useState(false);
   const [resetCount, setResetCount] = useState(0);
@@ -259,17 +118,12 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   const [operatorCategory, setOperatorCategory] = useState("all");
   const [operatorSearch, setOperatorSearch] = useState("");
 
-  const [historyPool, setHistoryPool] = useState("all");
-  const [historyDevice, setHistoryDevice] = useState("all");
-  const [historySearch, setHistorySearch] = useState("");
-
   const selectedPool = Form.useWatch("pool", form) as string | undefined;
   const defaultsApi = useApiData(
     () => api.factorGenerationDefaults(selectedPool),
     [selectedPool],
   );
   const poolsApi = useApiData(api.pools);
-  const historyApi = useApiData(api.factorRuns);
   const fieldsApi = useApiData(api.fields);
   const operatorsApi = useApiData(api.operators);
   const { job, error: jobError } = useJobPolling(jobId);
@@ -362,32 +216,6 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
 
   const pools = poolsApi.data?.pools ?? [];
 
-  // 运行历史：MySQL 元数据 + 本地目录合并后的记录，可按股票池 / 设备 / 关键词过滤。
-  const historyRuns = useMemo(() => historyApi.data?.runs ?? [], [historyApi.data]);
-  const poolNameById = useMemo(
-    () => new Map(pools.map((pool) => [pool.pool_id, pool.name])),
-    [pools],
-  );
-  const historyPoolOptions = useMemo(() => {
-    const ids = new Set<string>();
-    historyRuns.forEach((run) => { if (run.pool_id) ids.add(String(run.pool_id)); });
-    return [...ids].sort().map((id) => ({
-      value: id,
-      label: poolNameById.has(id) ? `${poolNameById.get(id)} · ${id}` : id,
-    }));
-  }, [historyRuns, poolNameById]);
-  const filteredHistoryRuns = useMemo(() => {
-    const keyword = historySearch.trim().toLowerCase();
-    return historyRuns.filter((run) => {
-      if (historyPool !== "all" && String(run.pool_id ?? "") !== historyPool) return false;
-      if (historyDevice === "unknown" && run.device) return false;
-      if (historyDevice !== "all" && historyDevice !== "unknown" && String(run.device ?? "") !== historyDevice) return false;
-      if (!keyword) return true;
-      const poolName = poolNameById.get(String(run.pool_id ?? "")) ?? "";
-      return `${run.run_id} ${run.run_name ?? ""} ${run.pool_id ?? ""} ${poolName}`.toLowerCase().includes(keyword);
-    });
-  }, [historyRuns, historyPool, historyDevice, historySearch, poolNameById]);
-
   // 默认选中第一个真实创建的股票池，不再硬编码 liquid_500。
   useEffect(() => {
     if (selectedPool || pools.length === 0) return;
@@ -401,36 +229,6 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
     const timer = window.setInterval(() => setElapsedMs(Date.now() - runStartedAt), 1000);
     return () => window.clearInterval(timer);
   }, [jobId, runStartedAt, job]);
-
-  // PPO 完成后读取可接受因子；测试确认由独立任务执行。
-  useEffect(() => {
-    if (!job) return;
-    if (job.status === "failed" || job.status === "missing") {
-      setRunError(jobError ?? job.message ?? "因子生成任务失败");
-      return;
-    }
-    if (job.status !== "finished") return;
-    const resultRunId = typeof job.result?.run_id === "string" ? job.result.run_id : null;
-    const finishedRunId = resultRunId ?? runId ?? submission?.run_id ?? null;
-    if (!finishedRunId) {
-      setRunError("任务已完成，但未返回 run_id，无法读取因子结果");
-      return;
-    }
-    setRunId(finishedRunId);
-    if (loadedRunRef.current === finishedRunId) return;
-    loadedRunRef.current = finishedRunId;
-    historyApi.reload();
-    let alive = true;
-    setRunLoading(true);
-    setRunError(null);
-    api.factorRun(finishedRunId)
-      .then((detail) => { if (alive) setRunDetail(detail); })
-      .catch((err: unknown) => {
-        if (alive) setRunError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => { if (alive) setRunLoading(false); });
-    return () => { alive = false; };
-  }, [job, jobError, runId, submission, historyApi.reload]);
 
   const openFieldPicker = () => {
     setFieldDraft(((form.getFieldValue("fields") as string[] | undefined) ?? []).slice());
@@ -524,10 +322,6 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
       setSubmission(response);
       setJobId(response.job_id);
       setRunId(response.run_id);
-      setRunDetail(null);
-      setRunError(null);
-      setRunLoading(false);
-      loadedRunRef.current = null;
       setRunStartedAt(Date.now());
       setElapsedMs(0);
       message.success(`已提交因子生成任务 ${response.job_id}`);
@@ -544,18 +338,20 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   const resetRun = () => {
     setJobId(null);
     setSubmission(null);
-    setRunDetail(null);
-    setRunError(null);
-    setRunLoading(false);
     setRunId(null);
     setRunStartedAt(null);
     setElapsedMs(0);
-    loadedRunRef.current = null;
   };
 
   const active = Boolean(jobId) && !jobError && (!job || job.status === "queued" || job.status === "running");
   const failed = Boolean(jobId) && (Boolean(jobError) || job?.status === "failed" || job?.status === "missing");
-  const finished = Boolean(jobId) && job?.status === "finished";
+  const finished = jobId ? job?.job_id === jobId && job.status === "finished" : Boolean(runId);
+  const finishedRunId = finished
+    ? (typeof job?.result?.run_id === "string" && jobId ? job.result.run_id : runId)
+    : null;
+  const runApi = useApiData(() => finishedRunId ? api.factorRun(finishedRunId) : Promise.resolve(null), [finishedRunId]);
+  const runDetail = runApi.data?.run_id === finishedRunId ? runApi.data : null;
+  const runError = runApi.error ?? (finished && !finishedRunId ? "任务已完成，但未返回 run_id" : null);
   const showRunPanel = active || failed || finished;
 
   const progressData = job?.progress ?? {};
@@ -623,80 +419,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
     { title: "有效天数", width: 90, align: "right", render: (_, record) => segmentOf(record, "train")?.valid_days ?? "—" },
   ];
 
-  const historyColumns: TableColumnsType<FactorRunSummary> = [
-    {
-      title: "完成时间", dataIndex: "created_at", width: 160,
-      render: (value: string | null) => fmtDateTime(value),
-    },
-    {
-      title: "运行名称", dataIndex: "run_name", width: 170, ellipsis: true,
-      render: (value: string | null, record) => value || <Text type="secondary">{record.run_id}</Text>,
-    },
-    {
-      title: "股票池", dataIndex: "pool_id", width: 200, ellipsis: true,
-      render: (value: string | null) => {
-        const id = String(value ?? "");
-        const name = poolNameById.get(id);
-        return name ? <span title={id}>{name}</span> : (id || "—");
-      },
-    },
-    {
-      title: "设备", dataIndex: "device", width: 80,
-      render: (value: string | null) => {
-        const device = String(value ?? "").toLowerCase();
-        if (!device) return <Tag>未知</Tag>;
-        return <Tag color={device === "cuda" ? "green" : "blue"}>{device.toUpperCase()}</Tag>;
-      },
-    },
-    {
-      title: "训练时长", dataIndex: "training_seconds", width: 120, align: "right",
-      sorter: (a, b) => asNumber(a.training_seconds ?? a.duration_seconds) - asNumber(b.training_seconds ?? b.duration_seconds),
-      render: (value: number | null, record) => value === null || value === undefined
-        ? <span title="历史运行未单独记录纯训练耗时，显示任务总耗时">{fmtDuration(record.duration_seconds)}（总）</span>
-        : fmtDuration(value),
-    },
-    {
-      title: "状态", dataIndex: "target_reached", width: 100,
-      render: (value: boolean | null, record) => value
-        ? <Tag color="green">已达标</Tag>
-        : record.attempts_exhausted
-          ? <Tag color="orange">次数耗尽</Tag>
-          : <Tag>未达标</Tag>,
-    },
-    {
-      title: "尝试", dataIndex: "attempts", width: 80, align: "right",
-      sorter: (a, b) => asNumber(a.attempts) - asNumber(b.attempts),
-      render: (value: number | null) => fmtInteger(value),
-    },
-    { title: "合格", dataIndex: "confirmed_count", width: 80, align: "right", render: (value) => value ?? 0 },
-    {
-      title: "可接受因子", dataIndex: "candidate_count", width: 80, align: "right",
-      sorter: (a, b) => asNumber(a.candidate_count) - asNumber(b.candidate_count),
-      render: (value: number | null) => fmtInteger(value),
-    },
-    {
-      title: "目标", dataIndex: "target_factor_count", width: 70, align: "right",
-      render: (value: number | null) => (value === null || value === undefined ? "—" : value),
-    },
-    {
-      title: "Rollout", dataIndex: "rollout_timesteps", width: 90, align: "right",
-      render: (value: number | null) => (value === null || value === undefined ? "—" : value),
-    },
-    {
-      title: "Seed", dataIndex: "seed", width: 70, align: "right",
-      render: (value: number | null) => (value === null || value === undefined ? "—" : value),
-    },
-    {
-      title: "来源", dataIndex: "storage", width: 100,
-      render: (value: string | null) => (
-        <Tag color={String(value ?? "").includes("mysql") ? "geekblue" : "default"}>
-          {storageLabel(value)}
-        </Tag>
-      ),
-    },
-  ];
-
-  const selectedPoolInfo = pools.find((pool) => pool.pool_id === selectedPool);
+  const resultPool = pools.find((pool) => pool.pool_id === (runDetail?.pool_id ?? selectedPool));
   const summary: Record<string, unknown> = submission?.request_summary ?? {};
   const summaryFields = summary.field_count;
   const summaryOperators = summary.operators;
@@ -945,8 +668,8 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                 title={<Space><RobotOutlined />生成结果（{resultRows.length} 个因子，区分可接受与合格）</Space>}
                 className="data-card"
                 extra={<Space>
-                  {runId && <Text type="secondary" copyable={{ text: runId, icon: <CopyOutlined /> }}>run_id: {runId}</Text>}
-                  <Button size="small" icon={<ReloadOutlined />} onClick={() => { loadedRunRef.current = null; setRunId(null); }}>刷新结果</Button>
+                  {finishedRunId && <Text type="secondary" copyable={{ text: finishedRunId, icon: <CopyOutlined /> }}>run_id: {finishedRunId}</Text>}
+                  <Button size="small" icon={<ReloadOutlined />} onClick={runApi.reload} loading={runApi.loading}>刷新结果</Button>
                 </Space>}
               >
                 {submission?.warnings?.length ? (
@@ -954,7 +677,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                 ) : null}
                 {runError ? (
                   <Alert type="error" showIcon message="读取因子运行结果失败" description={runError} />
-                ) : runLoading ? (
+                ) : runApi.loading ? (
                   <Flex justify="center"><Spin tip="读取可接受因子与确认记录…"><div style={{ width: 240 }} /></Spin></Flex>
                 ) : runDetail ? (
                   <>
@@ -966,7 +689,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                     </Row>
                     <Descriptions size="small" column={2} className="note-action" items={[
                       { key: "run", label: "运行名称", children: String(runDetail.manifest.run_name || summary.run_name || "—") },
-                      { key: "pool", label: "股票池", children: selectedPoolInfo ? `${selectedPoolInfo.name} · ${selectedPoolInfo.n_stocks} 只` : String(runDetail.manifest.pool_id ?? selectedPool ?? "—") },
+                      { key: "pool", label: "股票池", children: resultPool ? `${resultPool.name} · ${resultPool.n_stocks} 只` : String(runDetail.manifest.pool_id ?? selectedPool ?? "—") },
                       { key: "fields", label: "字段数", children: String(summaryFields ?? (runDetail.manifest.fields as unknown[] | undefined)?.length ?? "—") },
                       {
                         key: "operators", label: "算子",
@@ -1011,7 +734,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                       <Text type="secondary">
                         PPO 仅使用 train / valid 产生 candidate；生成结束后独立确认任务评估 test 并保存 confirmed，回测不重复评估 test。
                       </Text>
-                      <RunConfirmation runId={runDetail.run_id} onComplete={() => { api.factorRun(runDetail.run_id).then(setRunDetail); historyApi.reload(); }} />
+                      <RunConfirmation runId={runDetail.run_id} onComplete={runApi.reload} />
                       <Button type="link" onClick={() => navigate("factor_backtest")}>查看合格因子回测</Button>
                     </Flex>
                   </>
@@ -1034,115 +757,9 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
               </>
             )}
 
-            <Card
-              title={<Space><HistoryOutlined />运行历史（MySQL）</Space>}
-              className="data-card"
-              extra={
-                <Space wrap>
-                  <Select
-                    size="small" value={historyPool} onChange={setHistoryPool}
-                    options={[{ value: "all", label: "全部股票池" }, ...historyPoolOptions]}
-                    style={{ minWidth: 180 }}
-                  />
-                  <Select
-                    size="small" value={historyDevice} onChange={setHistoryDevice}
-                    options={[
-                      { value: "all", label: "全部设备" },
-                      { value: "cuda", label: "CUDA" },
-                      { value: "cpu", label: "CPU" },
-                      { value: "unknown", label: "未知" },
-                    ]}
-                    style={{ minWidth: 100 }}
-                  />
-                  <Input.Search
-                    size="small" allowClear value={historySearch}
-                    onChange={(event) => setHistorySearch(event.target.value)}
-                    placeholder="搜索 run / 股票池"
-                    style={{ width: 200 }}
-                  />
-                  <Button size="small" icon={<ReloadOutlined />} onClick={historyApi.reload} loading={historyApi.loading}>
-                    刷新
-                  </Button>
-                </Space>
-              }
-            >
-              {historyApi.error ? (
-                <Alert
-                  type="warning" showIcon
-                  message="运行历史加载失败"
-                  description={historyApi.error}
-                  action={<Button size="small" onClick={historyApi.reload}>重试</Button>}
-                />
-              ) : (
-                <>
-                  {historyApi.data?.source === "local" && (
-                    <Alert
-                      type="warning" showIcon className="note-action"
-                      message="MySQL 暂不可用，当前仅显示本地运行记录"
-                      description={historyApi.data.mysql_error ?? undefined}
-                    />
-                  )}
-                  <Text type="secondary">
-                    共 {historyRuns.length} 次运行
-                    {filteredHistoryRuns.length !== historyRuns.length ? `，筛选后 ${filteredHistoryRuns.length} 次` : ""}
-                    ；训练时长、运行设备与超参数写入 MySQL，展开行可查看明细。
-                  </Text>
-                  <div className="factor-history-viewport">
-                  <Table
-                    rowKey="run_id"
-                    size="small"
-                    className="note-action"
-                    loading={historyApi.loading}
-                    columns={historyColumns}
-                    dataSource={filteredHistoryRuns}
-                    pagination={{ pageSize: 8, showSizeChanger: false }}
-                    scroll={{ x: 1250 }}
-                    locale={{ emptyText: <Empty description="还没有因子生成记录" /> }}
-                    expandable={{
-                      expandedRowRender: (run) => (
-                        <Space direction="vertical" size={12} className="full-width factor-history-details">
-                          <Descriptions
-                            size="small" column={3}
-                            items={[
-                              { key: "run", label: "run_id", children: <Text code copyable>{run.run_id}</Text> },
-                              { key: "job", label: "任务 ID", children: run.job_id || "—" },
-                              {
-                                key: "time", label: "开始 / 结束",
-                                children: `${fmtDateTime(run.started_at)} ~ ${fmtDateTime(run.finished_at ?? run.created_at)}`,
-                              },
-                              { key: "duration", label: "总耗时（含准备）", children: fmtDuration(run.duration_seconds) },
-                              { key: "training", label: "训练耗时", children: fmtDuration(run.training_seconds) },
-                              { key: "timesteps", label: "训练步数", children: fmtInteger(run.timesteps) },
-                              { key: "horizon", label: "持有期 horizon", children: run.target_horizon ?? "—" },
-                              {
-                                key: "backtrack", label: "回溯 / 未来天数",
-                                children: `${run.max_backtrack_days ?? "—"} / ${run.max_future_days ?? "—"}`,
-                              },
-                              { key: "split", label: "切分交易日", children: splitDaysLabel(run) },
-                              { key: "fields", label: "字段数", children: run.fields?.length ?? "—" },
-                              {
-                                key: "operators", label: "算子数",
-                                children: run.operators?.length ?? (run.operator_mode === "all" ? "全部" : "—"),
-                              },
-                              { key: "stocks", label: "股票数", children: run.n_stocks ?? "—" },
-                              {
-                                key: "quality", label: "质量阈值", span: 3,
-                                children: run.hyperparameters?.quality
-                                  ? <Text code>{JSON.stringify(run.hyperparameters.quality)}</Text>
-                                  : "—",
-                              },
-                            ]}
-                          />
-                          <Divider style={{ margin: "4px 0" }} />
-                          <RunFactorPreview runId={run.run_id} />
-                        </Space>
-                      ),
-                    }}
-                  />
-                  </div>
-                </>
-              )}
-            </Card>
+            <Button icon={<HistoryOutlined />} onClick={() => navigate("factor_library", undefined, "runs")}>
+              查看运行历史
+            </Button>
           </Space>
         </Col>
       </Row>

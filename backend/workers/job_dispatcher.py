@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import traceback
 import time
 from datetime import datetime
@@ -16,12 +17,14 @@ from custom_bt.factor_generation import new_factor_run_id, run_factor_generation
 from repositories.job_store import update_job_status
 from custom_bt.manual_backtest import run_manual_backtest
 from custom_bt.pools import create_pool_from_company
+from workers.job_runner import spawn_platform_job
 
 
 SUPPORTED_OPERATIONS = {
     "create_pool",
     "generate_factors",
     "confirm_factors",
+    "interpret_factors",
     "backtest_factors",
     "compose_factors",
     "manual_backtest",
@@ -103,6 +106,27 @@ def create_platform_job(
     return job_dir
 
 
+def start_factor_interpretation(jobs_root, payload):
+    job_dir = create_platform_job(jobs_root, "interpret_factors", payload)
+    try:
+        spawn_platform_job(job_dir)
+    except Exception as exc:
+        update_job_status(job_dir, "failed", f"因子解读任务启动失败：{exc}")
+        raise
+    return job_dir
+
+
+def schedule_confirmed_interpretation(jobs_root, factor_run_dir, result):
+    if not result.get("run_id") or not result.get("confirmed_count"):
+        return
+    try:
+        start_factor_interpretation(jobs_root, {
+            "factor_run_dir": str(Path(factor_run_dir).resolve()), "run_id": result["run_id"],
+        })
+    except Exception:
+        logging.getLogger(__name__).warning("已确认因子的解读任务未能启动", exc_info=True)
+
+
 def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | None = None) -> dict:
     if operation == "create_pool":
         from repositories.company_source import resolve_data_source
@@ -117,6 +141,18 @@ def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | N
                 update_job_status(job_dir, "running", "正在确认测试集因子", {"progress": _jsonable(progress)})
             options["progress_callback"] = report
         return confirm_factor_run(**options)
+    if operation == "interpret_factors":
+        from config.settings import FACTOR_RUNS_ROOT, VAR_ROOT
+        from custom_bt.factor_interpretation import backfill_interpretations
+
+        def report(progress):
+            if job_dir is not None:
+                update_job_status(job_dir, "running", "正在生成因子解读", {"progress": progress})
+
+        return backfill_interpretations(
+            VAR_ROOT, FACTOR_RUNS_ROOT, pool_id=payload.get("pool_id", ""),
+            factor_run_dir=payload.get("factor_run_dir"), progress_callback=report,
+        )
     if operation == "generate_factors":
         options = dict(payload)
         if job_dir is not None:
@@ -284,6 +320,8 @@ def run_platform_job(job_dir: str | Path) -> dict:
         result = _run_operation(operation, payload, path)
         result = _jsonable(result)
         update_job_status(path, "finished", "platform operation finished", {"result": result})
+        if operation == "confirm_factors":
+            schedule_confirmed_interpretation(path.parent, payload["factor_run_dir"], result)
         return result
     except Exception as exc:
         update_job_status(
