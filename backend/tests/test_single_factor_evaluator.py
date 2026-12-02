@@ -10,8 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from single_factor.data import PanelData
 from single_factor.evaluator import SingleFactorEvaluator
-from single_factor.expression import NamedFeature
-from single_factor._vendor.alphagen.data.expression import Constant, Div, Mul
+from single_factor.expression import NamedFeature, simplify_expression
+from single_factor._vendor.alphagen.data.expression import (
+    Abs,
+    Constant,
+    Div,
+    Mul,
+    Normalize,
+    Quantile,
+    Reverse,
+    Scale,
+    ZScore,
+)
+from custom_bt.canonical_expression import serialize_alphagen_expression
 
 
 def make_evaluator() -> SingleFactorEvaluator:
@@ -55,6 +66,34 @@ class DegenerateExpressionTests(unittest.TestCase):
         self.assertIn("inf_ratio=1.00", metrics.reason)
         self.assertTrue(np.isnan(metrics.ic))
 
+    def test_redundant_abs_chain_is_collapsed(self):
+        expr = Abs(Abs(Abs(NamedFeature("close"))))
+        self.assertEqual(make_evaluator().evaluate(expr).expression, "abs(close)")
+
+    def test_candidate_preserves_repeated_cross_sectional_operators(self):
+        evaluator = make_evaluator()
+        for operator, name in (
+            (Normalize, "normalize"),
+            (Quantile, "quantile"),
+            (Scale, "scale"),
+            (ZScore, "zscore"),
+        ):
+            with self.subTest(operator=name):
+                expr = operator(operator(NamedFeature("close")))
+                self.assertEqual(evaluator.evaluate(expr).expression, f"{name}({name}(close))")
+
+    def test_abs_reverse_chain_is_collapsed(self):
+        expr = Abs(Reverse(Abs(Reverse(NamedFeature("close")))))
+        self.assertEqual(
+            serialize_alphagen_expression(simplify_expression(expr)),
+            "abs(close)",
+        )
+
+    def test_double_reverse_collapses_to_raw_field_and_is_rejected(self):
+        metrics = make_evaluator().evaluate(Reverse(Reverse(NamedFeature("close"))))
+        self.assertFalse(metrics.accepted)
+        self.assertIn("no operator", metrics.reason)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -75,5 +114,6 @@ def test_candidate_evaluation_never_reads_holdout():
     assert result.accepted
     assert "test" not in result.segments
     with patch.object(evaluator, "_segment_metrics", return_value=good) as evaluate:
-        assert evaluator.evaluate_holdout(Constant(1.0)) == good
-        assert evaluate.call_args.args[1] is evaluator.test_panel
+        frozen = Abs(Abs(NamedFeature("close")))
+        assert evaluator.evaluate_holdout(frozen) == good
+        evaluate.assert_called_once_with(frozen, evaluator.test_panel)

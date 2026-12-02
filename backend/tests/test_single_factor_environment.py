@@ -5,7 +5,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from single_factor._vendor.alphagen.data.expression import Abs, Add, Corr, Div, Mean
+from single_factor._vendor.alphagen.data.expression import (
+    Abs,
+    Add,
+    Corr,
+    Div,
+    Mean,
+    Normalize,
+    Quantile,
+    Scale,
+    ZScore,
+)
 from single_factor.environment import SingleFactorEnv
 
 
@@ -85,6 +95,29 @@ class SingleFactorEnvironmentMaskTests(unittest.TestCase):
         _, reward, done, _, _ = env.step(sep_index)
         self.assertTrue(done)
         self.assertEqual(reward, 0.0)
+
+    def test_repeated_abs_is_masked_after_one_application(self):
+        # abs(abs(x)) == abs(x)：第二层 abs 纯属凑长度，不应再被采样。
+        env = self._env([Abs])
+        env.reset()
+        abs_action = 0
+        sep_index = env.size_action - 1
+
+        env.step(env.size_op)  # 选中 feature
+        self.assertTrue(env.action_masks()[abs_action])
+        env.step(abs_action)
+        mask = env.action_masks()
+        self.assertFalse(mask[abs_action])
+        # 表达式已经完整，可以直接收尾，不会死锁。
+        self.assertTrue(mask[sep_index])
+
+    def test_repeated_cross_sectional_operators_remain_available(self):
+        for operator in (Normalize, Quantile, Scale, ZScore):
+            with self.subTest(operator=operator.__name__):
+                env = self._env([operator])
+                env.step(env.size_op)
+                env.step(0)
+                self.assertTrue(env.action_masks()[0])
 
     def test_random_masked_actions_never_dead_end(self):
         rng = random.Random(7)

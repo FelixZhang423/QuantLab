@@ -2,6 +2,7 @@ import re
 from typing import List, Optional, Sequence, Type
 
 from ._vendor.alphagen.data.expression import (
+    Abs,
     BinaryOperator,
     Constant,
     DeltaTime,
@@ -11,7 +12,9 @@ from ._vendor.alphagen.data.expression import (
     Operator,
     Operators,
     PairRollingOperator,
+    Reverse,
     RollingOperator,
+    Sign,
     TernaryOperator,
     UnaryOperator,
 )
@@ -29,6 +32,9 @@ from ._vendor.alphagen.data.tree import InvalidExpressionException
 
 
 _NUMERIC = re.compile(r"[+-]?[\d.]+")
+
+# 横截面变换重复应用时可能改变舍入结果或缺失值，不能按严格幂等处理。
+_IDEMPOTENT_UNARY: tuple[Type, ...] = (Abs, Sign)
 
 
 class NamedFeature(Expression):
@@ -187,6 +193,28 @@ class SingleFactorExpressionBuilder:
             )
         return False
 
+    def is_redundant_unary(self, op: Type) -> bool:
+        """当前栈顶已经包含该单目算子时，再加一层不产生新信息。
+
+        ``abs(abs(x)) == abs(x)``；``reverse(reverse(x)) == x``；
+        ``abs(reverse(x)) == abs(x)``。这些重复层是 PPO 用来凑长度的
+        无效 token，应在动作掩码阶段直接禁止。
+        """
+        if not self.stack or not issubclass(op, UnaryOperator):
+            return False
+        operand = self.stack[-1]
+        if issubclass(op, Abs):
+            return isinstance(operand, (Abs, Reverse))
+        if issubclass(op, Reverse):
+            return isinstance(operand, Reverse)
+        if issubclass(op, _IDEMPOTENT_UNARY):
+            return isinstance(operand, op)
+        return False
+
+    def validate_operator(self, op: Type) -> bool:
+        """动作掩码使用的逐算子校验：结构合法且不是冗余的单目套娃。"""
+        return self.validate_op(op) and not self.is_redundant_unary(op)
+
     def validate_dt(self) -> bool:
         return bool(self.stack) and self.stack[-1].is_featured
 
@@ -205,3 +233,44 @@ def required_history(expr: Expression) -> int:
         from ._vendor.alphagen.data.expression import Ref, Delta
         history += expr._delta_time if isinstance(expr, (Ref, Delta)) else expr._delta_time - 1
     return history
+
+
+def simplify_expression(expr: Expression) -> Expression:
+    """折叠生成表达式中已知等价的冗余单目层。
+
+    递归重建保留原始算子节点类型，滚动/配对算子的时间窗口不变。
+    """
+    if isinstance(expr, Abs):
+        inner = simplify_expression(expr.operands[0])
+        if isinstance(inner, Abs):
+            return inner
+        if isinstance(inner, Reverse):
+            # abs(-x) == abs(x)
+            return simplify_expression(Abs(inner.operands[0]))
+        return Abs(inner)
+    if isinstance(expr, Reverse):
+        inner = simplify_expression(expr.operands[0])
+        if isinstance(inner, Reverse):
+            # -(-x) == x
+            return inner.operands[0]
+        return Reverse(inner)
+    if isinstance(expr, _IDEMPOTENT_UNARY):
+        inner = simplify_expression(expr.operands[0])
+        if isinstance(inner, type(expr)):
+            return inner
+        return type(expr)(inner)
+    if isinstance(expr, RollingOperator):
+        return type(expr)(simplify_expression(expr._operand), expr._delta_time)
+    if isinstance(expr, PairRollingOperator):
+        return type(expr)(
+            simplify_expression(expr._lhs),
+            simplify_expression(expr._rhs),
+            expr._delta_time,
+        )
+    if isinstance(expr, TernaryOperator):
+        return type(expr)(*(simplify_expression(item) for item in expr.operands))
+    if isinstance(expr, BinaryOperator):
+        return type(expr)(*(simplify_expression(item) for item in expr.operands))
+    if isinstance(expr, UnaryOperator):
+        return type(expr)(simplify_expression(expr.operands[0]))
+    return expr

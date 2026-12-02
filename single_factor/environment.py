@@ -181,8 +181,10 @@ class SingleFactorEnvWrapper(gym.Wrapper):
         result = np.zeros(self.size_action, dtype=bool)
         offset = 0
         for operator_index, operator in enumerate(self.operators):
-            result[offset + operator_index] = valid["op"].get(
-                operator.category_type(), False
+            # 逐算子校验：除了类别合法，还要排除 abs(abs(x)) 这类
+            # 不产生新信息的连续单目套娃。
+            result[offset + operator_index] = self.env._builder.validate_operator(
+                operator
             )
         offset += self.size_op
         if valid["select"][1]:

@@ -11,6 +11,7 @@ from ._vendor.alphagen.utils.correlation import batch_pearsonr, batch_spearmanr
 
 from .config import QualityConfig
 from .data import PanelData
+from .expression import simplify_expression
 
 
 @dataclass(frozen=True)
@@ -183,6 +184,8 @@ class SingleFactorEvaluator:
         return self._segment_metrics(expr, self.test_panel)
 
     def evaluate(self, expr: Expression) -> SingleFactorMetrics:
+        # 先折叠 abs(abs(...)) 等冗余包装；否则同一信号会以不同长度重复入库。
+        expr = simplify_expression(expr)
         expression = serialize_alphagen_expression(expr)
         # 裸字段/裸常数不构成因子：即使它和未来收益有相关性，也不能进入合格因子池。
         if not isinstance(expr, Operator):
