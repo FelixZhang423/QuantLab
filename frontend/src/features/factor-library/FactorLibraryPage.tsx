@@ -1,3 +1,6 @@
+import { FactorAdmissionPage } from "./FactorAdmissionPage"
+import { FactorStatistics } from "./FactorStatistics"
+
 import { useEffect, useState } from "react"
 
 import {
@@ -58,20 +61,26 @@ const emptyReview: FactorReview = {
 
 export function FactorLibraryPage({
   navigate,
+
   initialTab,
 }: {
   navigate: PageNav
+
   initialTab?: string
 }) {
   const { message } = App.useApp()
 
-  const [tab, setTab] = useState(initialTab === "runs" ? "runs" : "factors")
+  const admissionJob = initialTab?.startsWith("admission:") ? initialTab.slice("admission:".length) : undefined
+  const [tab, setTab] = useState(admissionJob ? "admission" : initialTab === "runs" ? "runs" : "factors")
 
   const [pool, setPool] = useState<string>()
 
   const [batch, setBatch] = useState<string>()
 
-  const [scope, setScope] = useState("confirmed")
+  const [historyRun, setHistoryRun] = useState<{
+    runId: string
+    poolId?: string
+  }>()
 
   const [category, setCategory] = useState<string>()
 
@@ -108,7 +117,7 @@ export function FactorLibraryPage({
 
         category,
 
-        scope,
+        scope: "official",
 
         q: query,
 
@@ -117,7 +126,7 @@ export function FactorLibraryPage({
         limit: pageSize,
       }),
 
-    [pool, batch, category, scope, query, page, pageSize],
+    [pool, batch, category, query, page, pageSize],
   )
 
   const reload = library.reload
@@ -159,6 +168,16 @@ export function FactorLibraryPage({
   }, [job, jobError, jobId, message, reload])
 
   const data = library.data
+  const statistics = library.error ? undefined : data?.statistics
+  const resetFilters = () => {
+    setPool(undefined)
+    setCategory(undefined)
+    setBatch(undefined)
+    setSearch("")
+    setQuery("")
+    setSelected([])
+    setPage(1)
+  }
 
   const runs = data?.runs ?? []
 
@@ -223,7 +242,7 @@ export function FactorLibraryPage({
     const factorIds = selected.map((row) => row.factor_id)
 
     if (!selected.length || poolIds.size !== 1)
-      return message.warning("请勾选同一股票池的已确认因子")
+      return message.warning("请勾选同一股票池的合格因子")
 
     if (selected.some((row) => !row.local_available))
       return message.warning(
@@ -264,11 +283,8 @@ export function FactorLibraryPage({
       options={[...names].map(([value, label]) => ({ value, label }))}
       onChange={(value) => {
         setSelected([])
-
         setPool(value)
-
         setBatch(undefined)
-
         setPage(1)
       }}
     />
@@ -293,27 +309,21 @@ export function FactorLibraryPage({
           {
             key: "factors",
 
-            label: "因子列表",
+            label: "正式因子库",
 
             children: (
-              <Space direction="vertical" className="full-width">
+              <Space direction="vertical" size={12} className="full-width">
+                <FactorStatistics loading={library.loading} items={[
+                  { title: "已入库因子", value: statistics?.total },
+                  { title: "覆盖股票池", value: statistics?.stock_pools },
+                  { title: "已覆盖类别", value: statistics?.classified_categories },
+                  { title: "已解读因子", value: statistics?.interpreted },
+                ]} />
+                {!library.loading && data && !library.error && !statistics && (
+                  <Alert showIcon type="warning" message="当前接口未返回统计数据，请确认后端已更新。" />
+                )}
                 <Flex gap={8} wrap>
                   {poolFilter}
-                  <Select
-                    value={scope}
-                    options={[
-                      { value: "confirmed", label: "已确认因子" },
-
-                      { value: "all", label: "全部已保存因子" },
-                    ]}
-                    onChange={(v) => {
-                      setSelected([])
-
-                      setScope(v)
-
-                      setPage(1)
-                    }}
-                  />
                   <Select
                     allowClear
                     value={category}
@@ -351,9 +361,10 @@ export function FactorLibraryPage({
                       setPage(1)
                     }}
                   />
+                  <Button onClick={resetFilters}>重置筛选</Button>
                 </Flex>
                 <Flex gap={8} wrap justify="space-between">
-                  {scope === "confirmed" && (
+                  {
                     <Space>
                       <Button
                         disabled={!selected.length}
@@ -373,9 +384,9 @@ export function FactorLibraryPage({
                         </Button>
                       )}
                     </Space>
-                  )}
+                  }
                   <Space>
-                    <Button loading={submitting || !!jobId} onClick={backfill}>
+                    <Button title="补齐当前股票池缺失或未完成的模型解读" loading={submitting || !!jobId} onClick={backfill}>
                       批量补齐解读
                     </Button>
                     <Button onClick={reload} loading={library.loading}>
@@ -384,23 +395,27 @@ export function FactorLibraryPage({
                   </Space>
                 </Flex>
                 <Table<Factor>
-                  rowSelection={
-                    scope === "confirmed"
-                      ? {
-                          preserveSelectedRowKeys: true,
+                  rowSelection={{
+                    preserveSelectedRowKeys: true,
 
-                          selectedRowKeys: selected.map((r) =>
-                            JSON.stringify([r.run_id, r.factor_id]),
-                          ),
+                    selectedRowKeys: selected.map((r) =>
+                      JSON.stringify([r.run_id, r.factor_id]),
+                    ),
 
-                          onChange: (_, rows) => setSelected(rows),
-                        }
-                      : undefined
-                  }
+                    onChange: (_, rows) => setSelected(rows),
+                  }}
                   size="middle"
                   loading={library.loading}
                   rowKey={(r) => JSON.stringify([r.run_id, r.factor_id])}
                   dataSource={data?.rows}
+                  locale={{
+                    emptyText: !library.loading && !library.error && !pool && !category && !batch && !query
+                      ? <Space direction="vertical">
+                          <Typography.Text type="secondary">正式因子库暂无已入库因子</Typography.Text>
+                          <Button type="link" onClick={() => setTab("admission")}>查看合格因子池</Button>
+                        </Space>
+                      : "暂无匹配的已入库因子",
+                  }}
                   tableLayout="fixed"
                   scroll={{ x: 1437 }}
                   pagination={{
@@ -443,6 +458,7 @@ export function FactorLibraryPage({
                       title: "表达式",
 
                       width: 250,
+
                       ellipsis: { showTitle: false },
 
                       dataIndex: "expression",
@@ -543,6 +559,7 @@ export function FactorLibraryPage({
 
                     {
                       title: "偏好标签示例",
+
                       width: 190,
 
                       render: (_, row) =>
@@ -559,6 +576,7 @@ export function FactorLibraryPage({
 
                     {
                       title: "因子示例",
+
                       width: 235,
 
                       render: (_, row) =>
@@ -567,6 +585,7 @@ export function FactorLibraryPage({
 
                     {
                       title: "在什么股票池状态下值得考虑（理论假设）",
+
                       width: 295,
 
                       render: (_, row) => {
@@ -596,8 +615,6 @@ export function FactorLibraryPage({
                           onClick={() => {
                             setSelected([])
 
-                            setScope("confirmed")
-
                             setCategory(r.name)
 
                             setPage(1)
@@ -622,6 +639,23 @@ export function FactorLibraryPage({
           },
 
           {
+            key: "admission",
+
+            label: "合格因子池",
+
+            children: (
+              <FactorAdmissionPage
+                key={historyRun?.runId ?? "admission"}
+                pools={pools.data?.pools ?? []}
+                initialJob={admissionJob}
+                initialPool={historyRun?.poolId}
+                initialRun={historyRun?.runId}
+                onChanged={reload}
+              />
+            ),
+          },
+
+          {
             key: "runs",
 
             label: "运行历史",
@@ -632,23 +666,12 @@ export function FactorLibraryPage({
                 onOpenRun={showBatch}
                 onConfirmed={reload}
                 onOpenFactors={(run) => {
-                  setSelected([])
+                  setHistoryRun({
+                    runId: run.run_id,
+                    poolId: run.pool_id ?? undefined,
+                  })
 
-                  setPool(run.pool_id ?? undefined)
-
-                  setBatch(run.run_id)
-
-                  setScope("all")
-
-                  setCategory(undefined)
-
-                  setQuery("")
-
-                  setSearch("")
-
-                  setPage(1)
-
-                  setTab("factors")
+                  setTab("admission")
                 }}
               />
             ),
@@ -719,16 +742,33 @@ export function FactorLibraryPage({
                 {
                   key: "confirmation",
 
-                  label: "确认状态",
+                  label: "检验状态",
 
                   children: {
                     confirmed: "已确认",
-                    rejected: "确认未通过",
-                    pending: "待确认",
+
+                    rejected: "检验未通过",
+
+                    pending: "待检验",
                   }[detail.confirmation_status],
                 },
 
                 { key: "source", label: "解读来源", children: detail.source },
+                ...(detail.model_interpretation ? [{
+                  key: "model", label: "大模型调用记录",
+                  children: <Space direction="vertical" size={2}>
+                    <Typography.Text>{detail.model_interpretation.model || "模型名称未记录"}</Typography.Text>
+                    {detail.model_interpretation.trigger && (
+                      <Typography.Text>{detail.model_interpretation.trigger === "automatic" ? "测试通过后自动解读" : "批量补齐解读"}</Typography.Text>
+                    )}
+                    {detail.model_interpretation.interpreted_at && (
+                      <Typography.Text>{new Date(detail.model_interpretation.interpreted_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</Typography.Text>
+                    )}
+                    {detail.model_interpretation.job_id && (
+                      <Typography.Text copyable>任务 {detail.model_interpretation.job_id}</Typography.Text>
+                    )}
+                  </Space>,
+                }] : []),
 
                 {
                   key: "batch",

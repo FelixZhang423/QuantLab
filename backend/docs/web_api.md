@@ -462,8 +462,8 @@ GET /api/factor-generations/defaults + GET /api/pools（选择真实股票池）
 - 字段按 `configs/field_catalog.json` 的 `panel_alias` 规范化，未知字段 → 422；累计流量与单季流量（`fund_X` 与 `fund_X_q`）不能混用 → 422。
 - 公司库估值表 `dws.f10_finance_index_fd` 当前从 2024-01-01 起有数据。更早窗口请求 `val_*` 字段时，面板仍会保留这些列（全为 NaN），不会再报缺列；依赖它们的表达式会被评估器判为无效。建议股票池窗口选在 2024 年之后，或去掉估值字段。
 - **`splits` 省略时按股票池真实时间跨度自动切分**（与 defaults?pool_id= 相同：60% / 20% / 20%，连续三段）；显式传入时每段必须落在 `selection_start ~ selection_end` 内，超出 → 422。
-- 切分必须包含 `train`，只允许 `train / valid / test`；日期 `YYYY-MM-DD` 且 start ≤ end；与数据源区间无交集 → 422，部分超出 → 200 + `warnings`；窗口短于 `max_backtrack_days + max_future_days` 时任务仍会提交，由执行阶段按实际交易日自动收紧回溯窗口（见下条）。
-- **短切分自动收紧回溯窗口**：运行时准备完成后会读取各切分的实际交易日数（`n_days`）。若某段交易日不足以覆盖 `max_future_days` → 任务失败并给出「请扩大股票池时间跨度，或调小 target_horizon / max_future_days」；否则按最短切分自动下调 `max_backtrack_days`，公式为 `min(请求值, max(0, 最短切分交易日 - max_future_days - 5))`，使最短切分至少保留 5 个评估日，并写入 warning 日志。`result` 中同时返回 `max_backtrack_days`（实际生效值）、`requested_max_backtrack_days`（请求值）、`max_future_days` 与 `split_days`（各切分交易日数），便于前端提示。
+- 切分必须包含 `train`，只允许 `train / valid / test`。日期使用 `YYYY-MM-DD`，且 start ≤ end。与数据源区间无交集时返回 422，部分超出时返回 200 和 `warnings`。
+- **历史预热**。启用时序算子时，运行时保留请求的 `max_backtrack_days`，从每个切分起始日之前加载对应数量的交易日。历史不足时任务失败，错误会列出切分名称、所需天数和可用天数。只使用非时序算子时预热为 0 天。`result` 中的 `max_backtrack_days` 为实际预热天数，`split_days` 为包含预热的各切分缓存交易日数。
 - `request_summary` 额外返回 `split_source`（`pool / request / config`）、`pool_window` 与 `pool_storage`（`local / mysql`），前端据此提示切分来源。
 - 参数范围：`max_backtrack_days 0–1000`、`target_horizon 1–250`、`target_horizon ≤ max_future_days ≤ 250`、`target_factor_count 1–10000`、`target_factor_count ≤ max_attempts ≤ 10000000`、`rollout_timesteps 64–1000000`、`seed 0–2147483647`、`device ∈ {auto, cpu, cuda}`；质量阈值与 Score 权重非负且权重和 > 0。`auto`（默认）在执行时检测 CUDA：可用则用 GPU，否则回退 CPU；显式 `cuda` 但环境不可用会在提交时直接返回 422 中文原因（不占用任务队列），`result.device` 返回实际使用的设备。
 - 服务端只接受白名单参数；master/pools/runtime/factor_runs 路径全部由服务端常量给出。`run_name` 只作为 `run_id` 前缀（仍追加 runtime 与时间戳保证唯一）。

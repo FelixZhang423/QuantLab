@@ -8,6 +8,9 @@ from repositories import company_source, snapshot_store
 from repositories.panel_store import expression_fields, expression_lookback, load_panel_for_pool
 
 
+pytestmark = pytest.mark.usefixtures("offline_clickhouse_settings")
+
+
 @pytest.fixture
 def panel_source(monkeypatch):
     calls = []

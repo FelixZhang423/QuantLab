@@ -20,6 +20,13 @@ def get_job(job_id: str) -> Dict[str, Any]:
     except (OSError, json.JSONDecodeError) as exc:
         raise make_error(status_code=500, detail=f"读取任务状态失败：{exc}") from None
     status.setdefault("job_id", job_id)
+    config_path = job_dir / "platform_job.json"
+    if config_path.is_file() and status.get("operation") in {"generate_factors", "confirm_factors"}:
+        config = _read_json(config_path)
+        payload = config.get("payload") or {}
+        status.setdefault("created_at", config.get("created_at"))
+        status["run_id"] = (payload.get("run_id")
+                            or (payload.get("generation_config") or {}).get("run_id"))
     return _sanitize(status)
 
 
@@ -46,12 +53,18 @@ def list_jobs() -> list[Dict[str, Any]]:
         params = payload.get("config")
         if isinstance(params, dict):
             payload = {**params, **payload}
+        generation = payload.get("generation_config") or {}
+        run_id = payload.get("run_id") or generation.get("run_id") or result.get("run_id")
         jobs.append({
             "job_id": job_dir.name,
             "created_at": config.get("created_at"),
             **{key: status.get(key) for key in ("operation", "status", "message", "updated_at")},
-            "stage": progress.get("stage"),
-            "parameters": {key: payload[key] for key in ("pool_id", "run_id", "start_date", "end_date", "expression", "topk") if key in payload},
-            "result": {key: result[key] for key in ("run_key", "run_id", "pool_id", "composition_id", "backtest_id") if key in result},
+            "stage": progress.get("stage") or (f'已分析 {progress["completed"]}/{progress["total"]}'
+                        if status.get("operation") == "admit_factors" and "total" in progress else None),
+            "parameters": {**{key: payload[key] for key in ("pool_id", "start_date", "end_date", "expression", "topk") if key in payload},
+                           **({"run_id": run_id} if run_id else {}),
+                           **({"interpretation_trigger": "automatic" if payload.get("factor_run_dir") else "backfill"}
+                              if status.get("operation") == "interpret_factors" else {})},
+            "result": {key: result[key] for key in ("run_key", "run_id", "pool_id", "composition_id", "backtest_id", "completed", "pending", "warnings") if key in result},
         })
     return _sanitize(jobs)

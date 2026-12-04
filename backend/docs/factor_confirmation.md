@@ -1,9 +1,9 @@
-# 候选生成与因子确认
+# 候选生成与有效性检验
 
 ## 两个阶段
 
 1. PPO reward 只使用训练集评分。训练和验证均通过质量门槛后写入 `candidate_factors.jsonl`。生成完成后冻结候选、数据版本、算子和超参数。
-2. 在生成页执行“因子确认”，或使用下面的 CLI/API。独立任务只在冻结后打开测试集。通过测试门槛的记录进入 `confirmed_factors.jsonl`，原始表达式及 train/valid/test 指标一并保留。
+2. 生成任务冻结候选后，后台自动启动独立的“有效性检验”任务。通过测试集质量门槛的合格因子写入 `confirmed_factors.jsonl`，保留冻结表达式及 train/valid/test 指标。
 
 | 数据段 | coverage | abs(IC) | abs(RankIC) | abs(ICIR) | 符号规则 |
 |---|---:|---:|---:|---:|---|
@@ -18,13 +18,12 @@
 ```powershell
 cd backend
 python -m cli generate-factors --pool <pool_id> --config configs/factor_generation.yaml
-python -m cli confirm-factors --factor-run <run_id> --config configs/factor_generation.yaml
 python -m cli backtest-factors --pool <pool_id> --factor-run <run_id> --config configs/default.yaml
 ```
 
-Web：生成完成后点击“因子确认”，等待任务结束；回测页只列已确认的因子。生成页同时展示候选数、已确认数和确认状态。
+在任务中心可分别查看“因子生成”和“有效性检验”，两条任务通过运行 ID 关联。进度链接可在刷新后继续使用。回测页读取合格因子。
 
-API：`POST /api/factor-runs/{run_id}/confirm`，请求体为空，返回后台 `job_id`。任务操作为 `confirm_factors`。生成、确认、回测是分开的任务；提交回测不会执行或重跑测试集。
+恢复失败的检验任务或处理历史待检验运行时，可调用 `POST /api/factor-runs/{run_id}/confirm`，也可运行 `python -m cli confirm-factors --factor-run <run_id>`。检验任务的操作标识为 `confirm_factors`。
 
 ## 落盘与恢复
 
@@ -56,7 +55,7 @@ var/factor_runs/<run_id>/
 
 ## 兼容边界
 
-旧 accepted 文件不等同于 confirmed，不会自动改名或被回测。请按新门槛与隔离规则重新生成，再运行确认。历史回测结果仍可查看。MySQL 的因子明细只存已确认因子，完整候选与确认信息进入运行的 JSON 归档。
+旧 accepted 文件不等同于 confirmed，不会自动改名或被回测。请按新门槛与隔离规则重新生成，再运行确认。历史回测结果仍可查看。MySQL 的因子明细只存合格因子，完整候选与确认信息进入运行的 JSON 归档。
 
 低层 `single_factor` CLI 仍可在已准备且隔离的 memmap 上训练候选；正式的冻结、确认和平台回测工作流请使用 backend CLI/API，以具备完整的股票池、快照和运行身份信息。
 

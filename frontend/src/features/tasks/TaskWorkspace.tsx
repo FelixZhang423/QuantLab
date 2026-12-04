@@ -13,14 +13,15 @@ type Job = {
   created_at?: string;
   updated_at?: string;
   parameters: Record<string, unknown>;
-  result: { run_key?: string; run_id?: string; backtest_id?: string; composition_id?: string };
+  result: { run_key?: string; run_id?: string; backtest_id?: string; composition_id?: string; completed?: number; pending?: number; warnings?: string[] };
 };
 
 const operations: Record<string, string> = {
   create_pool: "股票池创建",
   generate_factors: "因子生成",
-  confirm_factors: "因子确认",
-  interpret_factors: "因子解读",
+  confirm_factors: "有效性检验",
+  admit_factors: "因子入库",
+  interpret_factors: "大模型因子解读",
   backtest_factors: "批量回测",
   manual_backtest: "单因子回测",
   compose_factors: "组合选股",
@@ -80,6 +81,11 @@ export function TaskWorkspace({ navigate }: { navigate: PageNav }) {
     (!today || isToday(job.updated_at)));
   const detail = jobs.find((job) => job.job_id === selected);
   const resultLink = (job: Job) => {
+    if (["generate_factors", "confirm_factors"].includes(job.operation)) {
+      return <Button type="link" onClick={() => navigate("factor_generation", undefined, `job:${job.job_id}`)}>
+        {job.status === "finished" ? "查看结果" : "查看进度"}
+      </Button>;
+    }
     if (job.status !== "finished") return null;
     const { backtest_id, composition_id } = job.result;
     if (backtest_id && job.operation === "backtest_factors") {
@@ -93,8 +99,8 @@ export function TaskWorkspace({ navigate }: { navigate: PageNav }) {
     if (key && job.operation === "manual_backtest") {
       return <Button type="link" onClick={() => navigate("result", undefined, key)}>查看回测结果</Button>;
     }
-    if (job.result.run_id && ["generate_factors", "confirm_factors"].includes(job.operation)) {
-      return <Button type="link" onClick={() => navigate("factor_generation", undefined, job.result.run_id)}>查看生成结果</Button>;
+    if (job.operation === "admit_factors") {
+      return <Button type="link" onClick={() => navigate("factor_library", undefined, `admission:${job.job_id}`)}>查看入库任务</Button>;
     }
     if (job.operation === "interpret_factors") {
       return <Button type="link" onClick={() => navigate("factor_library")}>查看因子库</Button>;
@@ -153,7 +159,14 @@ export function TaskWorkspace({ navigate }: { navigate: PageNav }) {
         <Descriptions.Item label={detail.status === "failed" ? "失败原因" : "运行信息"}>{detail.message || "—"}</Descriptions.Item>
         <Descriptions.Item label="提交时间">{detail.created_at?.replace("T", " ") ?? "—"}</Descriptions.Item>
         <Descriptions.Item label="更新时间">{detail.updated_at?.replace("T", " ") ?? "—"}</Descriptions.Item>
-        {Object.entries(detail.parameters).map(([key, value]) =>
+        {detail.operation === "interpret_factors" && <>
+          <Descriptions.Item label="触发方式">{detail.parameters.interpretation_trigger === "automatic" ? "合格因子自动解读" : "批量补齐"}</Descriptions.Item>
+          {detail.result.completed != null && <Descriptions.Item label="解读结果">
+            新增解读 {detail.result.completed} · 本次未补齐 {detail.result.pending ?? 0}
+            {!!detail.result.warnings?.length && <Alert type="warning" message={detail.result.warnings.join("。")} />}
+          </Descriptions.Item>}
+        </>}
+        {Object.entries(detail.parameters).filter(([key]) => key !== "interpretation_trigger").map(([key, value]) =>
           <Descriptions.Item key={key} label={parameterLabels[key] ?? key}>{String(value ?? "—")}</Descriptions.Item>)}
         {resultLink(detail) && <Descriptions.Item label="结果">{resultLink(detail)}</Descriptions.Item>}
       </Descriptions>}

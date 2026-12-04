@@ -80,7 +80,7 @@ from custom_bt.manual_backtest import (  # noqa: E402
 
 from adapters.operator_registry import get_operator  # noqa: E402
 
-from workers.job_dispatcher import create_platform_job  # noqa: E402
+from workers.job_dispatcher import create_platform_job, start_factor_validity_job  # noqa: E402
 
 
 from common import (
@@ -436,6 +436,9 @@ def get_factor_run(run_id: str) -> Dict[str, Any]:
         candidates = _accepted_factor_rows(run_dir, "candidate_factors.jsonl")
         evaluations = _read_jsonl(run_dir / "test_evaluations.jsonl")
         manifest = _manifest_or_404(run_dir, "factor_run.json", "factor run")
+        validity_link = run_dir / "validity_job.json"
+        if validity_link.is_file():
+            summary["validity_job_id"] = _read_json(validity_link).get("job_id")
         db_row = None
         try:
             db_row = mysql_store.fetch_factor_run(run_id)
@@ -549,7 +552,7 @@ def create_factor_backtest(request: FactorBacktestRequest) -> Dict[str, Any]:
 
     confirmation_path = run_dir / "confirmation_manifest.json"
     if not confirmation_path.is_file() or _read_json(confirmation_path).get("status", "finished") != "finished":
-        raise make_error(status_code=422, detail="请先完成因子确认任务，再回测 confirmed 因子")
+        raise make_error(status_code=422, detail="请等待有效性检验完成后回测合格因子")
     accepted = _accepted_factor_rows(run_dir)
     if not accepted:
         raise make_error(
@@ -735,14 +738,8 @@ def create_factor_confirmation(run_id: str) -> Dict[str, Any]:
         raise make_error(status_code=422, detail="PPO 生成尚未完成或为旧运行，请先生成并冻结候选集合")
     if not (run_dir / "candidate_factors.jsonl").is_file():
         raise make_error(status_code=422, detail="缺少 candidate_factors.jsonl，无法确认")
-    payload = {"factor_run_dir": str(run_dir), "snapshot_root": str(common.SNAPSHOT_ROOT)}
     try:
-        job_dir = create_platform_job(common.JOBS_ROOT, "confirm_factors", payload)
+        job = start_factor_validity_job(common.JOBS_ROOT, run_dir, str(common.SNAPSHOT_ROOT))
     except Exception as exc:
-        raise make_error(status_code=500, detail=f"创建因子确认任务失败：{exc}") from None
-    try:
-        spawn_platform_job(job_dir)
-    except Exception as exc:
-        update_job_status(job_dir, "failed", f"因子确认任务启动失败：{exc}")
-        raise make_error(status_code=500, detail=f"因子确认任务启动失败：{exc}") from None
-    return {"job_id": job_dir.name, "status": "queued", "operation": "confirm_factors", "run_id": run_id}
+        raise make_error(status_code=500, detail=f"创建有效性检验任务失败：{exc}") from None
+    return {**job, "operation": "confirm_factors", "run_id": run_id}

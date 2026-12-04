@@ -4,11 +4,15 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from snapshot_fixtures import write_company_fixture, fixture_pool, fake_panel_writer, publish_confirmed
 from unittest.mock import patch
 from custom_bt.factor_backtest import backtest_accepted_factors
 from custom_bt.factor_generation import prepare_factor_runtime
+
+
+pytestmark = pytest.mark.usefixtures("offline_clickhouse_settings")
 
 
 class PlatformSmokeTests(unittest.TestCase):
@@ -21,7 +25,7 @@ class PlatformSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rows = []
-            for date in pd.date_range("2024-01-01", periods=40, freq="D"):
+            for date in pd.date_range("2023-12-31", "2024-02-09", freq="D"):
                 for code, amount in [("000001", 1000.0), ("000002", 2000.0), ("000003", 3000.0)]:
                     price = 10.0 + int(code[-1]) + date.day * 0.1
                     rows.append(

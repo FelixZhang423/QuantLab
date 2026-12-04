@@ -282,7 +282,7 @@ class AIToolExecutor:
         }
 
     def _materialize_candidate_factor_run(self, arguments: Mapping[str, Any]) -> Path:
-        raise ValueError("AI 候选不能绕过训练/验证与测试集确认；请运行 PPO 生成候选后提交因子确认任务")
+        raise ValueError("请运行 PPO 生成候选因子，等待自动启动的有效性检验完成")
 
     def _selected_candidates(self, candidate_ids: Any) -> list[dict[str, Any]]:
         requested = [str(item) for item in candidate_ids] if isinstance(candidate_ids, list) else []

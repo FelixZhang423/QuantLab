@@ -73,7 +73,7 @@ def _confirmed_factor_rows(run_dir: Path) -> List[Dict[str, Any]]:
     if status != "finished":
         raise make_error(
             status_code=422,
-            detail=f"因子运行 {run_dir.name} 尚未完成测试集确认，请先执行确认任务",
+            detail=f"因子运行 {run_dir.name} 尚未完成有效性检验，请等待任务结束",
         )
     try:
         rows = confirmed_records(run_dir)

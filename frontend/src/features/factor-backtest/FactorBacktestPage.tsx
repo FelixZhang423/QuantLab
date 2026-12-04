@@ -270,7 +270,7 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
       {!runsApi.loading && !runsApi.error && runs.length > 0 && availableRuns.length === 0 && (
         <Alert
           type="warning" showIcon message="没有通过测试集门槛的合格因子运行"
-          description={`当前 ${runs.length} 条运行尚无已完成确认且本机可用的因子。请在因子生成页完成独立的“因子确认”任务；本页只展示 confirmed_factors.jsonl，不会提交时重跑测试集。`}
+          description={`当前 ${runs.length} 条运行尚无已完成确认且本机可用的因子。可在任务中心查看自动启动的有效性检验任务。`}
         />
       )}
 
@@ -366,7 +366,7 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
                   value={categoryFilter}
                   onChange={(key) => { setCategoryFilter(key); setFactorPage(1); }}
                 />
-                <Text type="secondary">表格展示原始表达式在测试集上的真实指标，缺失显示「—」。通过 train／valid 质量门槛的是可接受因子；经独立 test 门槛确认后才是合格因子。回测方向仅由训练 IC 确定，负 IC 因子自动反向；不使用验证集或测试集选方向。</Text>
+                <Text type="secondary">表格展示原始表达式在测试集上的真实指标，缺失显示「—」。通过 train／valid 质量门槛的是候选因子；经独立 test 门槛确认后才是合格因子。回测方向仅由训练 IC 确定，负 IC 因子自动反向；不使用验证集或测试集选方向。</Text>
                 <Table
                   rowKey="factor_id" size="middle" tableLayout="fixed" columns={factorColumns} dataSource={filteredFactors}
                   loading={runDetailApi.loading} scroll={{ x: 1400 }}

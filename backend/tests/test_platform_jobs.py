@@ -295,3 +295,32 @@ def test_confirmation_operation_dispatches_without_changing_thresholds(tmp_path,
     assert calls[0]["factor_run_dir"] == "frozen_run"
     assert spawned[0]["operation"] == "interpret_factors"
     assert spawned[0]["payload"]["run_id"] == "frozen_run"
+
+
+def test_generation_queues_one_linked_validity_job(tmp_path, monkeypatch):
+    run_dir = tmp_path / "runs" / "run_a"
+    run_dir.mkdir(parents=True)
+    job = create_platform_job(tmp_path / "jobs", "generate_factors", {
+        "factor_runs_root": str(run_dir.parent), "snapshot_root": str(tmp_path / "snapshots"),
+        "generation_config": {"run_id": run_dir.name},
+    })
+    generations = []
+
+    def generate(**options):
+        generations.append(options)
+        frozen = {"job_id": job.name, "run_id": run_dir.name, "factor_run_dir": str(run_dir),
+                  "generation_status": "finished", "candidate_count": 0}
+        (run_dir / "factor_run.json").write_text(json.dumps(frozen), encoding="utf-8")
+        return frozen
+
+    spawned = []
+    monkeypatch.setattr("workers.job_dispatcher.run_factor_generation", generate)
+    monkeypatch.setattr("workers.job_dispatcher.spawn_platform_job", spawned.append)
+    result = run_platform_job(job)
+    assert run_platform_job(job)["validity_job_id"] == result["validity_job_id"]
+    assert len(generations) == len(spawned) == 1
+    assert spawned[0].name == result["validity_job_id"]
+    child = json.loads((spawned[0] / "platform_job.json").read_text("utf-8"))
+    assert child["operation"] == "confirm_factors"
+    assert child["payload"] == {"run_id": run_dir.name, "factor_run_dir": str(run_dir),
+                                "snapshot_root": str(tmp_path / "snapshots")}

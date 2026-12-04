@@ -75,9 +75,13 @@ def create_pool_cmd(args: argparse.Namespace) -> None:
 
 
 def generate_factors_cmd(args: argparse.Namespace) -> None:
+    from config.settings import JOBS_ROOT
+    from workers.job_dispatcher import start_factor_validity_job
+
     cfg = _load_config(args.config)
+    snapshot_root = _resolve_path(cfg.get("snapshot_root", str(SNAPSHOT_ROOT)), args.config)
     result = run_factor_generation(
-        snapshot_root=_resolve_path(cfg.get("snapshot_root", str(SNAPSHOT_ROOT)), args.config),
+        snapshot_root=snapshot_root,
         snapshot_id=cfg.get("snapshot_id"),
         as_of=cfg.get("as_of"),
         pools_root=_resolve_path(cfg.get("pools_root", str(POOLS_ROOT)), args.config),
@@ -92,7 +96,8 @@ def generate_factors_cmd(args: argparse.Namespace) -> None:
         generation_config=cfg,
         data_source=cfg.get("data_source"),
     )
-    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    validity = start_factor_validity_job(JOBS_ROOT, result["factor_run_dir"], snapshot_root)
+    print(json.dumps({**result, "validity_job_id": validity["job_id"]}, ensure_ascii=False, indent=2, default=str))
 
 
 def confirm_factors_cmd(args: argparse.Namespace) -> None:

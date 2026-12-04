@@ -3,28 +3,34 @@ import { useEffect, useRef, useState } from "react"
 import { Button, message, Space, Typography } from "antd"
 
 import { api, useApiData, useJobPolling } from "../../api/client"
+import type { PageNav } from "../../app/navigation"
 
 const { Text } = Typography
 
 export function RunConfirmation({
   runId,
   onComplete,
+  scheduleError,
+  navigate,
 }: {
   runId: string
   onComplete: () => void
+  scheduleError?: string
+  navigate?: PageNav
 }) {
   const detail = useApiData(() => api.factorRun(runId), [runId])
 
-  const [jobId, setJobId] = useState<string | null>(null)
+  const [retryJobId, setRetryJobId] = useState<string | null>(null)
+  const jobId = retryJobId ?? detail.data?.validity_job_id ?? null
 
   const [submitting, setSubmitting] = useState(false)
 
-  const { job, error, polling } = useJobPolling(jobId)
+  const { job, error } = useJobPolling(jobId)
 
   const finished = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!jobId || job?.status !== "finished" || finished.current === jobId)
+    if (!jobId || job?.job_id !== jobId || job.status !== "finished" || finished.current === jobId)
       return
 
     finished.current = jobId
@@ -39,7 +45,8 @@ export function RunConfirmation({
 
     try {
       const result = await api.confirmFactorRun(runId)
-      setJobId(result.job_id)
+      setRetryJobId(result.job_id)
+      navigate?.("factor_generation", undefined, `job:${result.job_id}`)
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err))
     } finally {
@@ -48,39 +55,36 @@ export function RunConfirmation({
   }
 
   const run = detail.data
+  const jobStatus = job?.job_id === jobId ? job?.status : undefined
+  const passed = run?.confirmation_status === "finished"
+  const status = passed ? "已完成" : jobStatus === "queued" ? "排队中"
+    : jobStatus === "running" ? "检验中"
+    : jobStatus === "failed" || run?.confirmation_status === "failed" || scheduleError ? "失败"
+    : run?.confirmation_status === "running" ? "检验中"
+    : "待检验"
+  const failure = error ?? (jobStatus === "failed" ? job?.message : undefined)
+    ?? (!jobId ? scheduleError : undefined)
+  const canRetry = run?.local_available !== false && run?.manifest.generation_status === "finished"
+    && !passed && (jobStatus === "failed" || (!jobId && (scheduleError || run.confirmation_status === "failed")))
 
   return (
     <Space direction="vertical" size={4}>
       <Text>
-        可接受因子 {run?.candidate_count ?? 0} · 合格{" "}
-        {run?.confirmed_count ?? 0} · {run?.confirmation_status ?? "pending"}
+        候选因子 {run?.candidate_count ?? 0} · 合格因子{" "}
+        {run?.confirmed_count ?? 0} · 有效性检验{status}
       </Text>
       {run?.confirmation_status === "finished" && (
         <Text type="secondary">
-          未通过测试确认{" "}
+          未通过检验{" "}
           {Math.max(0, (run.candidate_count ?? 0) - (run.confirmed_count ?? 0))}{" "}
-          个；测试结果已保存，不会在回测时重新评估。
+          个，测试结果已保存。
         </Text>
       )}
-      <Button
-        onClick={submit}
-        loading={submitting || polling}
-        disabled={
-          !run ||
-          run.local_available === false ||
-          (run.candidate_count ?? 0) === 0 ||
-          run.confirmation_status === "finished" ||
-            run.confirmation_status === "running" ||
-          run.manifest.generation_status !== "finished"
-        }
-      >
-        {run?.confirmation_status === "finished"
-          ? "测试集确认已完成"
-          : "因子确认（一次性测试集评估）"}
-      </Button>
-      {(error || job?.status === "failed") && (
-        <Text type="danger">{error ?? job?.message}</Text>
+      {jobId && navigate && (
+        <Button type="link" onClick={() => navigate("factor_generation", undefined, `job:${jobId}`)}>查看检验任务</Button>
       )}
+      {canRetry && <Button onClick={submit} loading={submitting}>恢复检验任务</Button>}
+      {failure && <Text type="danger">{failure}</Text>}
       {job && <Text type="secondary">{job.message}</Text>}
     </Space>
   )

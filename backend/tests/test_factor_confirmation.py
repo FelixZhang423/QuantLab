@@ -14,7 +14,7 @@ from repositories.factor_run_store import read_jsonl, confirmed_records
 
 
 @pytest.fixture
-def generated(tmp_path, monkeypatch):
+def generated(tmp_path, monkeypatch, offline_clickhouse_settings):
     dates = pd.date_range("2023-12-20", "2024-06-30")
     rates = [-0.02, -0.01, 0.01, 0.02]
     rows = []

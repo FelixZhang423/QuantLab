@@ -94,7 +94,7 @@ def test_backfill_shares_interpretation_and_preserves_manual_review(tmp_path, mo
 
     monkeypatch.setattr(llm_client, "resolve_llm_settings", lambda *a: {"provider": "deepseek", "api_key": "test"})
     monkeypatch.setattr(llm_client, "create_llm_client", lambda *a: SimpleNamespace(complete_json=complete))
-    assert backfill_interpretations(tmp_path, tmp_path, pool_id="A")["completed"] == 1
+    assert backfill_interpretations(tmp_path, tmp_path, pool_id="A", job_id="test-interp")["completed"] == 1
     assert calls == [["-(rank(amount))"]]
     rows = {row["pool_id"]: row for row in lib.library(scope="all")["rows"]}
     assert rows["A"]["name"] == rows["B"]["name"] == "低成交额倾向"
@@ -109,6 +109,9 @@ def test_backfill_shares_interpretation_and_preserves_manual_review(tmp_path, mo
     row = lib.library(pool_id="B", q="人工命名")["rows"][0]
     assert row["name"] == "人工命名" and row["source"] == "人工复核"
     assert row["explanation"] == "人工计算。训练集 IC 为负，因此反向使用。人工含义。"
+    assert row["model_interpretation"]["trigger"] == "backfill"
+    assert row["model_interpretation"]["job_id"] == "test-interp"
+    assert row["model_interpretation"]["interpreted_at"]
     assert calls == [["-(rank(amount))"]]
     result = backfill_interpretations(tmp_path, tmp_path)
     assert (result["completed"], result["pending"]) == (1, 1)
@@ -142,3 +145,48 @@ def test_library_endpoint_uses_pool_filter(tmp_path, monkeypatch):
     assert route.status_code == 202 and route.methods == {"POST"}
     assert spawned[0].name == response["job_id"]
     assert json.loads((spawned[0] / "platform_job.json").read_text("utf-8"))["payload"] == {"pool_id": "empty"}
+
+def test_admission_statistics_use_pool_and_batch_before_status_and_pagination(monkeypatch):
+    from contextlib import contextmanager
+    from repositories import factor_admission_store
+
+    def row(fid, run_id, pool_id, category="成交活跃度", interpretation="ready"):
+        return {"factor_id": fid, "run_id": run_id, "pool_id": pool_id,
+                "category": category, "interpretation_status": interpretation,
+                "canonical_expression": f"rank({fid})", "expression": f"rank({fid})"}
+
+    a = row("amount", "run-a", "pool-a")
+    b = row("volume", "run-a", "pool-a")
+    c = row("open", "run-b", "pool-b", category="待分类", interpretation="pending")
+    d = row("close", "run-a", "pool-a")
+    official, decisions = [a, c], [
+        {"factor": a, "status": "admitted"}, {"factor": c, "status": "admitted"},
+        {"factor": d, "status": "rejected"},
+    ]
+
+    @contextmanager
+    def connection():
+        yield None
+
+    monkeypatch.setattr(factor_admission_store, "connection", connection)
+    monkeypatch.setattr(factor_admission_store, "read", lambda _, pool: (
+        [r for r in official if not pool or r["pool_id"] == pool],
+        [d for d in decisions if not pool or d["factor"]["pool_id"] == pool],
+    ))
+    monkeypatch.setattr(lib, "library", lambda pool_id, limit: {
+        "rows": [r for r in [a, b, c, d] if not pool_id or r["pool_id"] == pool_id],
+        "categories": [{"name": name} for name in classifier.CATEGORIES],
+    })
+
+    qualified = lib.admission_library("pool-a", "run-a", None, "", "admission", 0, 1, "pending")
+    assert [r["factor_id"] for r in qualified["rows"]] == ["volume"]
+    assert qualified["statistics"] == {"total": 3, "pending": 1, "admitted": 1, "rejected": 1}
+
+    catalog = lib.admission_library("", None, "成交活跃度", "", "official", 0, 1, "")
+    assert catalog["total"] == 1
+    assert catalog["statistics"] == {
+        "total": 2, "stock_pools": 2,
+        "classified_categories": 1, "interpreted": 1,
+    }
+    filtered = lib.admission_library("pool-b", None, None, "", "official", 0, 1, "")
+    assert filtered["statistics"]["stock_pools"] == 1

@@ -110,7 +110,7 @@ def _confirm_factor_run(factor_run_dir, snapshot_root=None, progress_callback=No
         final = json.loads(final_path.read_text(encoding="utf-8"))
         if final.get("status") == "finished":
             if final.get("confirmed_sha256") != _digest(root / "confirmed_factors.jsonl"):
-                raise ValueError("已确认因子文件校验失败")
+                raise ValueError("合格因子文件校验失败")
             if final.get("evaluations_sha256") != _digest(root / "test_evaluations.jsonl"):
                 raise ValueError("测试评估结果文件校验失败")
             _archive_confirmation(root, run, final)

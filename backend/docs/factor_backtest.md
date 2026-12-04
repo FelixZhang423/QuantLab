@@ -41,7 +41,7 @@
 
 验证 IC、验证 ICIR、有效天数分别来自 `segments.valid.ic`、`segments.valid.icir`、`segments.valid.valid_days`。无验证集数据、null、非有限值都显示“—”。真实零值保留。页面不再按 ID、表达式或列表位置生成任何模拟指标。
 
-回测与组合仅消费 `confirmed_factors.jsonl`。测试集在独立的因子确认任务中一次性筛选冻结候选，指标与结论落盘；不会在回测时重新评估。测试集仍不参与 PPO reward 或因子方向选择。详见 [因子确认说明](factor_confirmation.md)。
+回测与组合仅消费 `confirmed_factors.jsonl`。测试集在独立的有效性检验任务中一次性筛选冻结候选，指标与结论落盘；不会在回测时重新评估。测试集仍不参与 PPO reward 或因子方向选择。详见 [有效性检验说明](factor_confirmation.md)。
 
 ## 验证
 

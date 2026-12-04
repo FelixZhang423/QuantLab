@@ -55,7 +55,7 @@ const GEN_STEPS = [
   { key: "loading_panels", title: "加载训练数据", description: "加载 train / valid 面板，test 留给独立确认任务" },
   { key: "initializing", title: "初始化 PPO 环境", description: "构建 AlphaGen 环境与策略网络" },
   { key: "training", title: "PPO 采样与评估", description: "在字段与算子空间内搜索表达式" },
-  { key: "finished", title: "写入运行清单", description: "保存可接受因子与 factor_run.json，等待独立测试确认" },
+  { key: "finished", title: "写入运行清单", description: "保存候选因子与 factor_run.json，准备启动有效性检验" },
 ] as const;
 
 const STAGE_LABELS: Record<string, string> = Object.fromEntries(
@@ -91,9 +91,9 @@ function poolOptions(pools: PoolInfo[]) {
   }));
 }
 
-export function FactorGenerationPage({ navigate, initialRunId }: { navigate: PageNav; initialRunId?: string }) {
+export function FactorGenerationPage({ navigate, initialRunId, initialJobId }: { navigate: PageNav; initialRunId?: string; initialJobId?: string }) {
   const [form] = Form.useForm<GenFormValues>();
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobId, setJobId] = useState<string | null>(initialJobId ?? null);
   const [submission, setSubmission] = useState<FactorGenerationResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [runId, setRunId] = useState<string | null>(initialRunId ?? null);
@@ -127,6 +127,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   const fieldsApi = useApiData(api.fields);
   const operatorsApi = useApiData(api.operators);
   const { job, error: jobError } = useJobPolling(jobId);
+  const isValidityJob = job?.operation === "confirm_factors";
 
   const selectedFields = (Form.useWatch("fields", form) as string[] | undefined) ?? [];
   const selectedOperators = (Form.useWatch("operators", form) as string[] | undefined) ?? [];
@@ -224,9 +225,10 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
 
   // 运行中每秒刷新已用时间；任务结束后冻结。
   useEffect(() => {
-    if (!jobId || runStartedAt === null) return;
+    const startedAt = runStartedAt ?? Date.parse(job?.created_at ?? "");
+    if (!jobId || !Number.isFinite(startedAt)) return;
     if (job && job.status !== "queued" && job.status !== "running") return;
-    const timer = window.setInterval(() => setElapsedMs(Date.now() - runStartedAt), 1000);
+    const timer = window.setInterval(() => setElapsedMs(Date.now() - startedAt), 1000);
     return () => window.clearInterval(timer);
   }, [jobId, runStartedAt, job]);
 
@@ -324,6 +326,9 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
       setRunId(response.run_id);
       setRunStartedAt(Date.now());
       setElapsedMs(0);
+      const url = new URL(window.location.href);
+      url.searchParams.set("factorJob", response.job_id);
+      window.history.replaceState(null, "", url);
       message.success(`已提交因子生成任务 ${response.job_id}`);
       if (response.warnings.length) {
         message.warning(response.warnings.join("；"), 6);
@@ -336,6 +341,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   };
 
   const resetRun = () => {
+    navigate("factor_generation");
     setJobId(null);
     setSubmission(null);
     setRunId(null);
@@ -346,8 +352,9 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   const active = Boolean(jobId) && !jobError && (!job || job.status === "queued" || job.status === "running");
   const failed = Boolean(jobId) && (Boolean(jobError) || job?.status === "failed" || job?.status === "missing");
   const finished = jobId ? job?.job_id === jobId && job.status === "finished" : Boolean(runId);
-  const finishedRunId = finished
-    ? (typeof job?.result?.run_id === "string" && jobId ? job.result.run_id : runId)
+  const showResults = finished || (isValidityJob && failed && Boolean(job?.run_id));
+  const finishedRunId = showResults
+    ? (typeof job?.result?.run_id === "string" && jobId ? job.result.run_id : job?.run_id ?? runId)
     : null;
   const runApi = useApiData(() => finishedRunId ? api.factorRun(finishedRunId) : Promise.resolve(null), [finishedRunId]);
   const runDetail = runApi.data?.run_id === finishedRunId ? runApi.data : null;
@@ -389,7 +396,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
   );
 
   const resultColumns: TableColumnsType<GenFactorRow> = [
-    { title: "状态", width: 90, render: (_, record) => <Tag color={record.phase === "confirmed" ? "green" : "blue"}>{record.phase === "confirmed" ? "合格" : "可接受因子"}</Tag> },
+    { title: "状态", width: 90, render: (_, record) => <Tag color={record.phase === "confirmed" ? "green" : "blue"}>{record.phase === "confirmed" ? "合格因子" : "候选因子"}</Tag> },
     { title: "表达式", dataIndex: "expression", width: 320, fixed: "left", render: (value: string) => <Text code copyable>{value}</Text> },
     {
       title: "类别",
@@ -413,7 +420,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
     { title: "测试 ICIR", width: 100, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "test")?.icir) },
     { title: "测试覆盖率", width: 100, align: "right", render: (_, record) => fmtPercent(segmentOf(record, "test")?.coverage) },
     { title: "测试有效天数", width: 110, align: "right", render: (_, record) => fmtInteger(segmentOf(record, "test")?.valid_days) },
-    { title: "确认结果", dataIndex: "confirmationText", width: 260 },
+    { title: "检验结果", dataIndex: "confirmationText", width: 260 },
     { title: "训练 ICIR", width: 100, align: "right", render: (_, record) => fmtNumber(segmentOf(record, "train")?.icir, 2) },
     { title: "覆盖率", width: 90, align: "right", render: (_, record) => fmtPercent(segmentOf(record, "train")?.coverage) },
     { title: "有效天数", width: 90, align: "right", render: (_, record) => segmentOf(record, "train")?.valid_days ?? "—" },
@@ -603,7 +610,17 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
         </Col>
         <Col span={14} className="factor-generation-results">
           <Space direction="vertical" size={16} className="full-width">
-            {active && (
+            {active && isValidityJob && (
+              <Card title={<Space><LoadingOutlined spin />有效性检验</Space>} className="data-card">
+                <Text>{job?.message}</Text>
+                <Row gutter={16}>
+                  <Col span={8}><Statistic title="已检验" value={asNumber(progressData.processed)} /></Col>
+                  <Col span={8}><Statistic title="候选因子" value={asNumber(progressData.candidate_count)} /></Col>
+                  <Col span={8}><Statistic title="合格因子" value={asNumber(progressData.confirmed_count)} /></Col>
+                </Row>
+              </Card>
+            )}
+            {active && !isValidityJob && (
               <Card
                 title={<Space><LoadingOutlined spin />PPO 因子生成中</Space>}
                 className="data-card"
@@ -622,7 +639,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                 <Divider />
                 <Row gutter={16}>
                   <Col span={8}><Statistic title="已尝试" value={attempts} /></Col>
-                  <Col span={8}><Statistic title="可接受因子通过" value={accepted} suffix={targetCount ? `/ ${targetCount}` : undefined} /></Col>
+                  <Col span={8}><Statistic title="候选因子" value={accepted} suffix={targetCount ? `/ ${targetCount}` : undefined} /></Col>
                   <Col span={8}><Statistic title="训练步数" value={timesteps} /></Col>
                 </Row>
                 <Divider />
@@ -642,7 +659,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
 
             {failed && (
               <Card
-                title="因子生成失败"
+                title={isValidityJob ? "有效性检验失败" : "因子生成失败"}
                 className="data-card"
                 extra={<Space>
                   <Button size="small" onClick={resetRun}>重置</Button>
@@ -663,9 +680,9 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
               </Card>
             )}
 
-            {finished && (
+            {showResults && (
               <Card
-                title={<Space><RobotOutlined />生成结果（{resultRows.length} 个因子，区分可接受与合格）</Space>}
+                title={<Space><RobotOutlined />{isValidityJob ? "有效性检验结果" : "因子运行结果"}（{resultRows.length} 个候选因子）</Space>}
                 className="data-card"
                 extra={<Space>
                   {finishedRunId && <Text type="secondary" copyable={{ text: finishedRunId, icon: <CopyOutlined /> }}>run_id: {finishedRunId}</Text>}
@@ -678,11 +695,11 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                 {runError ? (
                   <Alert type="error" showIcon message="读取因子运行结果失败" description={runError} />
                 ) : runApi.loading ? (
-                  <Flex justify="center"><Spin tip="读取可接受因子与确认记录…"><div style={{ width: 240 }} /></Spin></Flex>
+                  <Flex justify="center"><Spin tip="读取候选因子与确认记录…"><div style={{ width: 240 }} /></Spin></Flex>
                 ) : runDetail ? (
                   <>
                     <Row gutter={16} className="note-action">
-                      <Col span={6}><Statistic title="可接受因子" value={finishedAccepted} suffix={targetCount ? `/ ${targetCount}` : undefined} /></Col>
+                      <Col span={6}><Statistic title="候选因子" value={finishedAccepted} suffix={targetCount ? `/ ${targetCount}` : undefined} /></Col>
                       <Col span={6}><Statistic title="尝试次数" value={finishedAttempts} /></Col>
                       <Col span={6}><Statistic title="股票池" value={String(runDetail.manifest.pool_id ?? selectedPool ?? "—")} /></Col>
                       <Col span={6}><Statistic title="数据源" value={String(runDetail.manifest.data_source ?? submission?.data_source ?? "—")} /></Col>
@@ -713,7 +730,7 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                       { key: "created", label: "完成时间", children: String(runDetail.manifest.created_at ?? runDetail.created_at ?? "—") },
                     ]} />
                     {resultRows.length === 0 ? (
-                      <Empty description="本次运行没有可接受因子">
+                      <Empty description="本次运行没有候选因子">
                         <Text type="secondary">
                           {runDetail.manifest.attempts_exhausted
                             ? "尝试次数用完仍未达到质量阈值；可检查字段和切分区间；测试集结果不能用于反复调整门槛、算子或 PPO。"
@@ -732,9 +749,9 @@ export function FactorGenerationPage({ navigate, initialRunId }: { navigate: Pag
                     )}
                     <Flex justify="space-between" gap={12} wrap className="note-action">
                       <Text type="secondary">
-                        PPO 仅使用 train / valid 产生 candidate；生成结束后独立确认任务评估 test 并保存 confirmed，回测不重复评估 test。
+                        PPO 使用训练集和验证集生成候选因子，生成结束后自动启动有效性检验。
                       </Text>
-                      <RunConfirmation runId={runDetail.run_id} onComplete={runApi.reload} />
+                      <RunConfirmation runId={runDetail.run_id} onComplete={runApi.reload} scheduleError={typeof job?.result?.validity_error === "string" ? job.result.validity_error : undefined} navigate={navigate} />
                       <Button type="link" onClick={() => navigate("factor_backtest")}>查看合格因子回测</Button>
                     </Flex>
                   </>

@@ -210,6 +210,27 @@ def _connect(settings: MySQLSettings):
 
 _TABLE_DDL: Tuple[str, ...] = (
     """
+    CREATE TABLE IF NOT EXISTS factor_library (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        pool_id VARCHAR(191) NOT NULL,
+        expression_hash BINARY(32) NOT NULL,
+        run_id VARCHAR(191) NOT NULL,
+        factor_id VARCHAR(191) NOT NULL,
+        payload JSON NOT NULL,
+        UNIQUE KEY unique_pool_expression (pool_id, expression_hash)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS factor_admission (
+        run_id VARCHAR(191) NOT NULL,
+        factor_id VARCHAR(191) NOT NULL,
+        pool_id VARCHAR(191) NOT NULL,
+        payload JSON NOT NULL,
+        PRIMARY KEY (run_id, factor_id),
+        KEY admission_pool (pool_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+    """
     CREATE TABLE IF NOT EXISTS factor_interpretations (
         expression_hash BINARY(32) NOT NULL,
         direction TINYINT NOT NULL,

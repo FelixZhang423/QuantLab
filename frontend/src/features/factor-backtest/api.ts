@@ -10,6 +10,7 @@ export type FactorRunSummary = {
   candidate_count?: number;
   confirmed_count?: number;
   confirmation_status?: "pending" | "running" | "finished" | "failed";
+  validity_job_id?: string;
   attempts: number | null;
   target_reached: boolean | null;
   attempts_exhausted: boolean | null;

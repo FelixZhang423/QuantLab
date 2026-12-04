@@ -7,6 +7,9 @@ import pytest
 from repositories import company_source, snapshot_store
 
 
+pytestmark = pytest.mark.usefixtures("offline_clickhouse_settings")
+
+
 @pytest.fixture
 def source(monkeypatch):
     calls = []

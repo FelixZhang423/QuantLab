@@ -2144,24 +2144,22 @@ def test_confirmation_submission_and_spawn_failure_are_persisted(master, tmp_pat
     manifest = json.loads((run_dir / "factor_run.json").read_text())
     _write_json(run_dir / "factor_run.json", {**manifest, "generation_status": "finished"})
     (run_dir / "candidate_factors.jsonl").write_text("", encoding="utf-8")
-    captured = {}
-    def create(root, operation, payload):
-        captured.update(operation=operation, payload=payload)
-        return _make_job_dir(root)
-    _patch_job_deps(monkeypatch, "create_platform_job", create)
-    _patch_job_deps(monkeypatch, "spawn_platform_job", lambda directory: None)
-    result = factor_backtest_service.create_factor_confirmation("run_a")
-    assert result["operation"] == "confirm_factors"
-    assert captured["operation"] == "confirm_factors"
-    assert captured["payload"]["factor_run_dir"] == str(run_dir)
+    monkeypatch.setattr(common, "JOBS_ROOT", tmp_path / "validity_jobs")
     def failed(directory):
         raise OSError("spawn failed")
-    marked = {}
-    _patch_job_deps(monkeypatch, "spawn_platform_job", failed)
-    _patch_job_deps(monkeypatch, "update_job_status", lambda directory, status, message: marked.update(status=status))
-    with pytest.raises(DomainError):
-        factor_backtest_service.create_factor_confirmation("run_a")
-    assert marked["status"] == "failed"
+    monkeypatch.setattr("workers.job_dispatcher.spawn_platform_job", failed)
+    first = factor_backtest_service.create_factor_confirmation("run_a")
+    assert first["status"] == "failed"
+    assert job_service.get_job(first["job_id"])["status"] == "failed"
+    spawned = []
+    monkeypatch.setattr("workers.job_dispatcher.spawn_platform_job", spawned.append)
+    result = factor_backtest_service.create_factor_confirmation("run_a")
+    assert result["operation"] == "confirm_factors"
+    assert result["job_id"] != first["job_id"]
+    assert factor_backtest_service.create_factor_confirmation("run_a") == result
+    config = json.loads((spawned[0] / "platform_job.json").read_text("utf-8"))
+    assert config["payload"]["factor_run_dir"] == str(run_dir)
+    assert config["payload"]["run_id"] == "run_a"
 
 
 def test_pending_confirmation_does_not_expose_partial_confirmed_file(master, tmp_path, monkeypatch):

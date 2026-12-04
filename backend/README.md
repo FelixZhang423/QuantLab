@@ -199,7 +199,7 @@ python -m api
 调仓频率、因子方向、拆分费用和页面真实指标口径见 [因子回测说明](docs/factor_backtest.md)。
 
 
-两阶段门槛、测试确认与切分隔离见 [因子确认说明](docs/factor_confirmation.md)。
+两阶段门槛、测试确认与切分隔离见 [有效性检验说明](docs/factor_confirmation.md)。
 
 ## 本地账号登录
 

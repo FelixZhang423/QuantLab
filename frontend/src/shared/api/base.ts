@@ -6,6 +6,8 @@ export type JobStatus = {
   status: "queued" | "running" | "finished" | "failed" | "missing" | string;
   message?: string;
   updated_at?: string;
+  created_at?: string;
+  run_id?: string;
   result?: Record<string, unknown> | null;
   progress?: Record<string, unknown> | null;
   traceback?: string | null;

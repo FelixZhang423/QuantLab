@@ -14,7 +14,7 @@ from uuid import uuid4
 from custom_bt.factor_composition import compose_factors
 from custom_bt.factor_backtest import backtest_accepted_factors
 from custom_bt.factor_generation import new_factor_run_id, run_factor_generation
-from repositories.job_store import update_job_status
+from repositories.job_store import atomic_write_json, load_job_status, update_job_status
 from custom_bt.manual_backtest import run_manual_backtest
 from custom_bt.pools import create_pool_from_company
 from workers.job_runner import spawn_platform_job
@@ -25,6 +25,7 @@ SUPPORTED_OPERATIONS = {
     "generate_factors",
     "confirm_factors",
     "interpret_factors",
+    "admit_factors",
     "backtest_factors",
     "compose_factors",
     "manual_backtest",
@@ -101,9 +102,37 @@ def create_platform_job(
         job_dir,
         "queued",
         f"platform job created: {operation}",
-        {"job_id": job_id, "operation": operation, "job_dir": str(job_dir)},
+        {"job_id": job_id, "operation": operation, "job_dir": str(job_dir),
+         "created_at": config["created_at"]},
     )
     return job_dir
+
+
+def start_factor_validity_job(jobs_root, factor_run_dir, snapshot_root=None):
+    from repositories.snapshot_store import _request_lock
+
+    run_dir = Path(factor_run_dir).resolve()
+    link = run_dir / "validity_job.json"
+    with _request_lock(run_dir, "validity-job"):
+        if link.is_file():
+            linked = json.loads(link.read_text(encoding="utf-8"))
+            job_dir = Path(jobs_root) / linked["job_id"]
+            status = load_job_status(job_dir)["status"]
+            if status in {"queued", "running", "finished"}:
+                return {"job_id": job_dir.name, "status": status}
+            previous = job_dir / "platform_job.json"
+            if previous.is_file():
+                snapshot_root = json.loads(previous.read_text("utf-8"))["payload"].get("snapshot_root")
+        job_dir = create_platform_job(jobs_root, "confirm_factors", {
+            "factor_run_dir": str(run_dir), "snapshot_root": snapshot_root, "run_id": run_dir.name,
+        })
+        atomic_write_json(link, {"job_id": job_dir.name})
+        try:
+            spawn_platform_job(job_dir)
+        except Exception as exc:
+            update_job_status(job_dir, "failed", f"有效性检验任务启动失败：{exc}")
+            return {"job_id": job_dir.name, "status": "failed"}
+        return {"job_id": job_dir.name, "status": "queued"}
 
 
 def start_factor_interpretation(jobs_root, payload):
@@ -124,7 +153,7 @@ def schedule_confirmed_interpretation(jobs_root, factor_run_dir, result):
             "factor_run_dir": str(Path(factor_run_dir).resolve()), "run_id": result["run_id"],
         })
     except Exception:
-        logging.getLogger(__name__).warning("已确认因子的解读任务未能启动", exc_info=True)
+        logging.getLogger(__name__).warning("合格因子的解读任务未能启动", exc_info=True)
 
 
 def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | None = None) -> dict:
@@ -136,11 +165,22 @@ def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | N
     if operation == "confirm_factors":
         from custom_bt.factor_confirmation import confirm_factor_run
         options = dict(payload)
+        options.pop("run_id", None)
         if job_dir is not None:
             def report(progress):
-                update_job_status(job_dir, "running", "正在确认测试集因子", {"progress": _jsonable(progress)})
+                update_job_status(job_dir, "running", "正在检验候选因子", {"progress": _jsonable(progress)})
             options["progress_callback"] = report
         return confirm_factor_run(**options)
+    if operation == "admit_factors":
+        from custom_bt.factor_admission import run
+
+        def report(progress):
+            if job_dir is not None:
+                update_job_status(job_dir, "running", "正在分析因子相关性", {"progress": progress})
+
+        if payload.get("mode", "submit") != "submit":
+            raise ValueError("此任务类型已停用")
+        return run(payload["pool_id"], payload["selection"], progress=report)
     if operation == "interpret_factors":
         from config.settings import FACTOR_RUNS_ROOT, VAR_ROOT
         from custom_bt.factor_interpretation import backfill_interpretations
@@ -152,6 +192,7 @@ def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | N
         return backfill_interpretations(
             VAR_ROOT, FACTOR_RUNS_ROOT, pool_id=payload.get("pool_id", ""),
             factor_run_dir=payload.get("factor_run_dir"), progress_callback=report,
+            job_id=job_dir.name if job_dir is not None else None,
         )
     if operation == "generate_factors":
         options = dict(payload)
@@ -159,6 +200,12 @@ def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | N
             generation_config = dict(options.get("generation_config") or {})
             generation_config.setdefault("job_id", job_dir.name)
             options["generation_config"] = generation_config
+            if options.get("factor_runs_root") and generation_config.get("run_id"):
+                manifest = Path(options["factor_runs_root"]) / generation_config["run_id"] / "factor_run.json"
+                if manifest.is_file():
+                    frozen = json.loads(manifest.read_text("utf-8"))
+                    if frozen.get("job_id") == job_dir.name and frozen.get("generation_status") == "finished":
+                        return frozen
             last_update = 0.0
             last_stage = ""
             pool_id = str(options.get("pool_id") or "")
@@ -319,6 +366,13 @@ def run_platform_job(job_dir: str | Path) -> dict:
         update_job_status(path, "running", f"running platform operation: {operation}")
         result = _run_operation(operation, payload, path)
         result = _jsonable(result)
+        if operation == "generate_factors" and result.get("generation_status") == "finished":
+            try:
+                validity = start_factor_validity_job(path.parent, result["factor_run_dir"], payload.get("snapshot_root"))
+                result["validity_job_id"] = validity["job_id"]
+            except Exception as exc:
+                logging.getLogger(__name__).exception("有效性检验任务提交失败")
+                result["validity_error"] = str(exc)
         update_job_status(path, "finished", "platform operation finished", {"result": result})
         if operation == "confirm_factors":
             schedule_confirmed_interpretation(path.parent, payload["factor_run_dir"], result)

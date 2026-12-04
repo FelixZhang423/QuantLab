@@ -79,7 +79,7 @@ const storageLabel = (storage?: string | null): string => {
   return "本地"
 }
 
-/** 可接受因子与确认结果分别展示；测试集只由独立确认任务评估。 */
+/** 候选因子与确认结果分别展示；测试集只由独立确认任务评估。 */
 
 function RunFactorPreview({
   runId,
@@ -124,10 +124,10 @@ function RunFactorPreview({
           }
         >
           {record.phase === "confirmed"
-            ? "合格"
+            ? "合格因子"
             : record.phase === "historical"
               ? "旧规则接受"
-              : "可接受因子"}
+              : "候选因子"}
         </Tag>
       ),
     },
@@ -204,7 +204,7 @@ function RunFactorPreview({
       render: (_, record) => fmtInteger(segmentOf(record, "test")?.valid_days),
     },
 
-    { title: "确认结果", dataIndex: "confirmationText", width: 260 },
+    { title: "检验结果", dataIndex: "confirmationText", width: 260 },
 
     {
       title: "训练 ICIR",
@@ -244,7 +244,7 @@ function RunFactorPreview({
     return (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description="本次运行没有可接受因子"
+        description="本次运行没有候选因子"
       />
     )
   }
@@ -252,7 +252,7 @@ function RunFactorPreview({
   return (
     <Space direction="vertical" size={8} className="full-width">
       <Text type="secondary">
-        可接受因子 {factors.length - historical.length} 个 · 合格{" "}
+        候选因子 {factors.length - historical.length} 个 · 合格{" "}
         {confirmed.length} 个 · 旧规则接受 {historical.length} 个
         {detailApi.data?.local_available === false
           ? "（来自 MySQL factors 表）"
@@ -262,7 +262,7 @@ function RunFactorPreview({
         <Alert
           type="info"
           showIcon
-          message="历史因子仅按旧规则接受，未按当前质量门槛及测试集确认，不计入当前可接受或合格因子。"
+          message="历史因子仅按旧规则接受，未按当前质量门槛及测试集确认，不计入当前候选或合格因子。"
         />
       )}
       <RunConfirmation
@@ -458,7 +458,7 @@ export function FactorRunHistory({
     },
 
     {
-      title: "合格",
+      title: "合格因子",
       dataIndex: "confirmed_count",
       width: 80,
       align: "right",
@@ -466,7 +466,7 @@ export function FactorRunHistory({
     },
 
     {
-      title: "可接受因子",
+      title: "候选因子",
       dataIndex: "candidate_count",
       width: 80,
       align: "right",

@@ -46,7 +46,7 @@ class FactorBacktestTests(unittest.TestCase):
             (run_dir / "accepted_factors.jsonl").write_text(contents, encoding="utf-8")
             (run_dir / "confirmed_factors.jsonl").unlink()
             (run_dir / "confirmation_manifest.json").unlink()
-            with self.assertRaisesRegex(ValueError, "确认|confirm"):
+            with self.assertRaisesRegex(ValueError, "有效性检验|确认|confirm"):
                 backtest_accepted_factors(snapshot_root=root / "snapshots", pools_root=root / "pools",
                     factor_run_dir=run_dir, outputs_root=root / "outputs", backtest_config=config)
 

@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+from datetime import datetime, timezone
 
 from adapters.operator_registry import list_operator_definitions
 from config.settings import PROJECT_ROOT
@@ -68,7 +69,7 @@ def _interpret_batch(client, infos):
     return result
 
 
-def backfill_interpretations(var_root, factor_runs_root, pool_id="", factor_run_dir=None, progress_callback=None):
+def backfill_interpretations(var_root, factor_runs_root, pool_id="", factor_run_dir=None, progress_callback=None, job_id=None):
     if factor_run_dir is not None:
         records = confirmed_records(factor_run_dir)
         warnings = []
@@ -102,6 +103,12 @@ def backfill_interpretations(var_root, factor_runs_root, pool_id="", factor_run_
             except Exception:
                 logger.warning("因子解读请求失败，保留待解读项", exc_info=True)
                 result = {}
+            for item in result.values():
+                item.update(
+                    interpreted_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    trigger="automatic" if factor_run_dir else "backfill",
+                    job_id=job_id,
+                )
             store.save_annotations(var_root, "model", result)
         completed += len(result)
         pending += len(batch) - len(result)

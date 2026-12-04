@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from snapshot_fixtures import write_company_fixture, fixture_pool, fake_panel_writer
 from unittest.mock import patch
@@ -14,6 +15,9 @@ from custom_bt.factor_generation import (
     run_factor_generation,
 )
 from quantops.registry import generation_operator_names
+
+
+pytestmark = pytest.mark.usefixtures("offline_clickhouse_settings")
 
 
 class FactorGenerationTests(unittest.TestCase):
@@ -76,7 +80,7 @@ class FactorGenerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rows = []
-            for date in pd.date_range("2024-01-01", periods=100, freq="D"):
+            for date in pd.date_range("2023-09-23", "2024-04-09", freq="D"):
                 for code, amount in [("000001", 1000.0), ("000002", 2000.0)]:
                     rows.append(
                         {
@@ -130,7 +134,7 @@ class FactorGenerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rows = []
-            for date in pd.date_range("2024-01-01", periods=100, freq="D"):
+            for date in pd.date_range("2023-09-23", "2024-04-09", freq="D"):
                 for code, amount in [("000001", 1000.0), ("000002", 2000.0)]:
                     rows.append(
                         {
@@ -263,11 +267,11 @@ class FactorGenerationTests(unittest.TestCase):
             self.assertEqual(result["pool_id"], pool["pool_id"])
             self.assertTrue((Path(result["factor_run_dir"]) / "factor_run.json").exists())
 
-    def test_run_factor_generation_clamps_lookback_for_short_splits(self):
+    def test_run_factor_generation_keeps_requested_lookback_for_short_splits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rows = []
-            for date in pd.date_range("2024-01-01", periods=100, freq="D"):
+            for date in pd.date_range("2023-09-23", "2024-04-09", freq="D"):
                 for code, amount in [("000001", 1000.0), ("000002", 2000.0)]:
                     rows.append(
                         {
@@ -322,14 +326,14 @@ class FactorGenerationTests(unittest.TestCase):
             )
 
             assert result["requested_max_backtrack_days"] == 100
-            assert result["max_backtrack_days"] == 2
-            assert result["split_days"]["valid"] == 9
+            assert result["max_backtrack_days"] == 100
+            assert result["split_days"] == {"train": 109, "valid": 109, "test": 109}
 
     def test_run_factor_generation_defaults_to_new_run_id_each_time(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rows = []
-            for date in pd.date_range("2024-01-01", periods=100, freq="D"):
+            for date in pd.date_range("2023-12-31", "2024-04-09", freq="D"):
                 for code, amount in [("000001", 1000.0), ("000002", 2000.0)]:
                     rows.append(
                         {

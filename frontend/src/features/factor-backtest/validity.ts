@@ -47,12 +47,12 @@ export const qualificationReason = (factor: AcceptedFactor, quality: Record<stri
   const test = factor.segments?.test;
   const trainIC = metricNumber(factor.segments?.train?.ic) ?? metricNumber(factor.ic);
   const values = [metricNumber(test?.coverage), metricNumber(test?.ic), metricNumber(test?.rank_ic), metricNumber(test?.icir)];
-  if (values.some(v => v == null) || trainIC == null || trainIC === 0) return "测试指标或训练方向缺失，无法核实合格原因；请重新生成并执行因子确认。";
+  if (values.some(v => v == null) || trainIC == null || trainIC === 0) return "测试指标或训练方向缺失，无法核实合格原因；请重新生成并查看有效性检验结果。";
   const [coverage, ic, rank, icir] = values as number[];
   const limits = [metricNumber(quality.min_test_coverage) ?? 0.9, metricNumber(quality.min_test_ic) ?? 0.03,
     metricNumber(quality.min_test_rank_ic) ?? 0.03, metricNumber(quality.min_test_icir) ?? 0.3];
   const aligned = [ic, rank, icir].every(v => Math.sign(v) === Math.sign(trainIC));
   const passed = coverage >= limits[0] && Math.abs(ic) >= limits[1] && Math.abs(rank) >= limits[2] && Math.abs(icir) >= limits[3] && aligned;
   if (!passed) return "记录与测试合格门槛不一致：需检查覆盖率、指标绝对值及与训练 IC 的同号条件，不能据此认定合格。";
-  return `通过测试门槛：覆盖率 ${(coverage*100).toFixed(1)}% ≥ ${(limits[0]*100).toFixed(1)}%；|IC| ${Math.abs(ic).toFixed(4)} ≥ ${limits[1]}；|RankIC| ${Math.abs(rank).toFixed(4)} ≥ ${limits[2]}；|ICIR| ${Math.abs(icir).toFixed(2)} ≥ ${limits[3]}；三项指标均与训练 IC（${trainIC.toFixed(4)}）同号。该可接受因子经测试确认后成为合格因子。`;
+  return `通过测试门槛：覆盖率 ${(coverage*100).toFixed(1)}% ≥ ${(limits[0]*100).toFixed(1)}%；|IC| ${Math.abs(ic).toFixed(4)} ≥ ${limits[1]}；|RankIC| ${Math.abs(rank).toFixed(4)} ≥ ${limits[2]}；|ICIR| ${Math.abs(icir).toFixed(2)} ≥ ${limits[3]}；三项指标均与训练 IC（${trainIC.toFixed(4)}）同号。该候选因子经测试确认后成为合格因子。`;
 };

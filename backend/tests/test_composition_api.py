@@ -182,7 +182,7 @@ def test_create_composition_requires_confirmed_run(composition_env):
         composition_service.create_factor_composition(_request())
 
     assert error.value.status_code == 422
-    assert "确认" in error.value.detail
+    assert "有效性检验" in error.value.detail
 
 
 def _write_composition_result(results_root: Path) -> Path:

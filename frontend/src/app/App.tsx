@@ -39,9 +39,17 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
   const role = roleLabel(user);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [page, setPage] = useState<Page>("tasks");
-  const [selectedRunKey, setSelectedRunKey] = useState<string | undefined>();
+  const factorJob = new URLSearchParams(window.location.search).get("factorJob");
+  const [page, setPage] = useState<Page>(factorJob ? "factor_generation" : "tasks");
+  const [selectedRunKey, setSelectedRunKey] = useState<string | undefined>(factorJob ? `job:${factorJob}` : undefined);
   const navigate = (target: Page, _id?: number, runKey?: string) => {
+    const url = new URL(window.location.href);
+    if (target === "factor_generation" && runKey?.startsWith("job:")) {
+      url.searchParams.set("factorJob", runKey.slice(4));
+    } else {
+      url.searchParams.delete("factorJob");
+    }
+    window.history.replaceState(null, "", url);
     setPage(target);
     setSelectedRunKey(runKey);
     window.scrollTo(0, 0);
@@ -111,7 +119,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     operators: <OperatorsPage />,
     pools: <PoolsPage navigate={navigatePages} />,
     factor_library: <FactorLibraryPage key={page === "factor_library" ? selectedRunKey ?? "factors" : "factors"} initialTab={page === "factor_library" ? selectedRunKey : undefined} navigate={navigatePages} />,
-    factor_generation: <FactorGenerationPage key={page === "factor_generation" ? selectedRunKey ?? "generation" : "generation"} initialRunId={page === "factor_generation" ? selectedRunKey : undefined} navigate={navigatePages} />,
+    factor_generation: <FactorGenerationPage key={selectedRunKey ?? "generation"} initialRunId={selectedRunKey?.startsWith("job:") ? undefined : selectedRunKey} initialJobId={selectedRunKey?.startsWith("job:") ? selectedRunKey.slice(4) : undefined} navigate={navigatePages} />,
     factor_backtest: <FactorBacktestPage initialSelection={page === "factor_backtest" && selectedRunKey ? JSON.parse(selectedRunKey) : undefined} navigate={navigatePages} />,
     composition: <CompositionPage initialSelection={page === "composition" && selectedRunKey ? JSON.parse(selectedRunKey) : undefined} key="composition" navigate={navigatePages} />,
     composition_results: <CompositionPage key={selectedRunKey ?? "composition_results"} resultsOnly initialResult={page === "composition_results" && selectedRunKey ? JSON.parse(selectedRunKey) : undefined} navigate={navigatePages} />,

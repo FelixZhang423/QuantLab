@@ -44,7 +44,11 @@ def _with_interpretation(info, annotations, key):
     return {**info, "name": info.get("name", ""), "calculation": info.get("calculation", ""),
             "economic_meaning": meaning, "direction_text": direction_text,
             "explanation": calculation + direction_text + meaning if ready else "",
-            "interpretation_status": "ready" if ready else "pending"}
+            "interpretation_status": "ready" if ready else "pending",
+            "model_interpretation": {
+                field: model[field] for field in ("model", "interpreted_at", "trigger", "job_id")
+                if model.get(field)
+            } if interpretation_complete(model) else None}
 
 
 def library(pool_id=None, run_id=None, category=None, q="", scope="confirmed", offset=0, limit=20):
@@ -99,3 +103,68 @@ def library(pool_id=None, run_id=None, category=None, q="", scope="confirmed", o
                              "test_ic":test.get("ic")})
     return common._sanitize({"rows":rows[offset:offset+limit], "total":len(rows), "runs":runs, "warnings":warnings,
                              "categories":[{"name":c,"description":d,"count":len(counts[c])} for c,d in CATEGORIES.items()]})
+
+
+def admission_library(pool_id, run_id, category, q, scope, offset, limit, status):
+    from custom_bt.factor_admission import key
+    from repositories import factor_admission_store
+
+    try:
+        with factor_admission_store.connection() as cur:
+            official, decisions = factor_admission_store.read(cur, pool_id)
+    except Exception:
+        logging.getLogger(__name__).exception("正式因子库暂不可用")
+        from errors import make_error
+        raise make_error(status_code=503, detail="正式因子库暂不可用，请检查 MySQL 配置") from None
+
+    source = library(pool_id=pool_id, limit=10**9)
+    saved = {key(d["factor"]): {k: v for k, v in d.items() if k != "factor"} for d in decisions}
+    current = {key(r): r for r in source["rows"]}
+    official = [current.get(key(r), {**r, "local_available": False}) for r in official]
+    counts = defaultdict(set)
+    for row in official:
+        counts[row["category"]].add(row["canonical_expression"])
+    if scope == "official":
+        rows = official
+        statistics = {
+            "total": len(rows),
+            "stock_pools": len({row["pool_id"] for row in rows if row.get("pool_id")}),
+            "classified_categories": sum(bool(items) for name, items in counts.items() if name != "待分类"),
+            "interpreted": sum(row.get("interpretation_status") == "ready" for row in rows),
+        }
+    else:
+        official_keys = {key(row) for row in official}
+        origins = {key(row): row for row in official}
+        origins.update({key(item["factor"]): item["factor"] for item in decisions})
+        origins.update(current)
+        rows = []
+        for identity, row in origins.items():
+            if run_id and row["run_id"] != run_id:
+                continue
+            fallback = ({"status": "admitted", "reason": "已收录至正式因子库"} if identity in official_keys
+                        else {"status": "pending", "reason": "尚未处理"})
+            rows.append({**row, "admission": saved.get(identity, fallback)})
+        statistics = {"total": len(rows), "pending": 0, "admitted": 0, "rejected": 0}
+        for row in rows:
+            statistics[row["admission"]["status"]] += 1
+
+    rows = [r for r in rows if (not run_id or r["run_id"] == run_id)
+            and (not category or r["category"] == category)
+            and (not status or r.get("admission", {}).get("status") == status)
+            and q.casefold() in " ".join(str(r.get(k) or "") for k in
+                ("name", "expression", "factor_id", "preference", "explanation")).casefold()]
+    source.update(rows=rows[offset:offset+limit], total=len(rows), statistics=statistics,
+                  categories=[{**item, "count":len(counts[item["name"]])} for item in source["categories"]])
+    return common._sanitize(source)
+
+
+def start_admission(payload):
+    from workers.job_dispatcher import create_platform_job, spawn_platform_job, update_job_status
+
+    job = create_platform_job(common.JOBS_ROOT, "admit_factors", payload)
+    try:
+        spawn_platform_job(job)
+    except Exception:
+        update_job_status(job, "failed", "因子入库任务启动失败")
+        raise
+    return {"job_id": job.name, "status": "queued"}
