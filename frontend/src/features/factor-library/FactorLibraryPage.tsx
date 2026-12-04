@@ -1,13 +1,36 @@
 import { FactorAdmissionPage } from "./FactorAdmissionPage"
-import { FactorStatistics } from "./FactorStatistics"
+
+import { FactorStatistics, factorRate } from "./FactorStatistics"
+
+import {
+  FactorCategory,
+  FactorDirection,
+  FactorExpression,
+  FactorTableSkeleton,
+  FactorText,
+  factorTableY,
+} from "./FactorDisplay"
+
+import "./factorLibrary.css"
 
 import { useEffect, useState } from "react"
+
+import {
+  ApartmentOutlined,
+  DatabaseOutlined,
+  ExperimentOutlined,
+  FilterOutlined,
+  FolderOpenOutlined,
+  HistoryOutlined,
+  PieChartOutlined,
+  ReloadOutlined,
+  SolutionOutlined,
+} from "@ant-design/icons"
 
 import {
   Alert,
   App,
   Button,
-  Card,
   Descriptions,
   Drawer,
   Flex,
@@ -17,6 +40,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
 } from "antd"
 
@@ -37,9 +61,6 @@ import {
 } from "./api"
 
 import type { Category, Factor, FactorReview } from "./api"
-
-const directionLabel = (value: number) =>
-  value === 1 ? "正向" : value === -1 ? "反向" : "依据不足"
 
 const timeLabel = (value?: string) =>
   value?.replace("T", " ").slice(0, 19) || "—"
@@ -70,8 +91,13 @@ export function FactorLibraryPage({
 }) {
   const { message } = App.useApp()
 
-  const admissionJob = initialTab?.startsWith("admission:") ? initialTab.slice("admission:".length) : undefined
-  const [tab, setTab] = useState(admissionJob ? "admission" : initialTab === "runs" ? "runs" : "factors")
+  const admissionJob = initialTab?.startsWith("admission:")
+    ? initialTab.slice("admission:".length)
+    : undefined
+
+  const [tab, setTab] = useState(
+    admissionJob ? "admission" : initialTab === "runs" ? "runs" : "factors",
+  )
 
   const [pool, setPool] = useState<string>()
 
@@ -79,6 +105,7 @@ export function FactorLibraryPage({
 
   const [historyRun, setHistoryRun] = useState<{
     runId: string
+
     poolId?: string
   }>()
 
@@ -168,14 +195,22 @@ export function FactorLibraryPage({
   }, [job, jobError, jobId, message, reload])
 
   const data = library.data
+
   const statistics = library.error ? undefined : data?.statistics
+
   const resetFilters = () => {
     setPool(undefined)
+
     setCategory(undefined)
+
     setBatch(undefined)
+
     setSearch("")
+
     setQuery("")
+
     setSelected([])
+
     setPage(1)
   }
 
@@ -238,19 +273,36 @@ export function FactorLibraryPage({
     const poolIds = new Set(selected.map((row) => row.pool_id))
 
     const libraryFactorIds = selected.map((row) => row.library_factor_id)
+
     if (!selected.length || poolIds.size !== 1)
       return message.warning("请勾选同一股票池的正式因子")
+
     if (libraryFactorIds.some((id) => id == null))
       return message.warning("部分记录缺少正式因子库编号，请更新后端并刷新")
-    navigate(target, undefined, JSON.stringify({ poolId: selected[0].pool_id, libraryFactorIds }))
+
+    navigate(
+      target,
+      undefined,
+      JSON.stringify({ poolId: selected[0].pool_id, libraryFactorIds }),
+    )
   }
 
   const showBatch = (id: string) => navigate("factor_generation", undefined, id)
 
   const batchLink = (id: string) => (
-    <Button type="link" size="small" onClick={() => showBatch(id)}>
-      {id}
-    </Button>
+    <Tooltip
+      title={<span className="factor-tooltip-text">{id}</span>}
+      trigger={["hover", "focus"]}
+    >
+      <Button
+        type="link"
+        size="small"
+        className="factor-link"
+        onClick={() => showBatch(id)}
+      >
+        <span className="factor-ellipsis">{id}</span>
+      </Button>
+    </Tooltip>
   )
 
   const poolFilter = (
@@ -264,15 +316,18 @@ export function FactorLibraryPage({
       options={[...names].map(([value, label]) => ({ value, label }))}
       onChange={(value) => {
         setSelected([])
+
         setPool(value)
+
         setBatch(undefined)
+
         setPage(1)
       }}
     />
   )
 
   return (
-    <Card>
+    <section className="factor-library-workspace" aria-label="因子库">
       {tab !== "runs" && (
         <>
           {library.error && (
@@ -284,6 +339,7 @@ export function FactorLibraryPage({
         </>
       )}
       <Tabs
+        className="factor-library-tabs"
         activeKey={tab}
         onChange={setTab}
         items={[
@@ -292,225 +348,314 @@ export function FactorLibraryPage({
 
             label: "正式因子库",
 
+            icon: <DatabaseOutlined />,
+
             children: (
-              <Space direction="vertical" size={12} className="full-width">
-                <FactorStatistics loading={library.loading} items={[
-                  { title: "已入库因子", value: statistics?.total },
-                  { title: "覆盖股票池", value: statistics?.stock_pools },
-                  { title: "已覆盖类别", value: statistics?.classified_categories },
-                  { title: "已解读因子", value: statistics?.interpreted },
-                ]} />
-                {!library.loading && data && !library.error && !statistics && (
-                  <Alert showIcon type="warning" message="当前接口未返回统计数据，请确认后端已更新。" />
-                )}
-                <Flex gap={8} wrap>
-                  {poolFilter}
-                  <Select
-                    allowClear
-                    value={category}
-                    placeholder="全部主类别"
-                    style={{ width: 160 }}
-                    options={categories}
-                    onChange={(v) => {
-                      setCategory(v)
-
-                      setPage(1)
-                    }}
-                  />
-                  {batch && (
-                    <Button
-                      onClick={() => {
-                        setBatch(undefined)
-
-                        setSelected([])
-
-                        setPage(1)
-                      }}
-                    >
-                      清除批次筛选
-                    </Button>
-                  )}
-                  <Input.Search
-                    allowClear
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="名称、表达式或选股偏好"
-                    style={{ width: 260 }}
-                    onSearch={(v) => {
-                      setQuery(v.trim())
-
-                      setPage(1)
-                    }}
-                  />
-                  <Button onClick={resetFilters}>重置筛选</Button>
-                </Flex>
-                <Flex gap={8} wrap justify="space-between">
-                  {
-                    <Space>
-                      <Button
-                        disabled={!selected.length}
-                        onClick={() => useSelected("composition")}
-                      >
-                        用于因子组合
-                      </Button>
-                      <Button
-                        disabled={!selected.length}
-                        onClick={() => useSelected("factor_backtest")}
-                      >
-                        用于批量回测
-                      </Button>
-                      {selected.length > 0 && (
-                        <Button type="link" onClick={() => setSelected([])}>
-                          清空已选（{selected.length}）
-                        </Button>
-                      )}
-                    </Space>
-                  }
-                  <Space>
-                    <Button title="补齐当前股票池缺失或未完成的模型解读" loading={submitting || !!jobId} onClick={backfill}>
-                      批量补齐解读
-                    </Button>
-                    <Button onClick={reload} loading={library.loading}>
-                      刷新
-                    </Button>
-                  </Space>
-                </Flex>
-                <Table<Factor>
-                  rowSelection={{
-                    preserveSelectedRowKeys: true,
-
-                    selectedRowKeys: selected.map((r) =>
-                      JSON.stringify([r.run_id, r.factor_id]),
-                    ),
-
-                    onChange: (_, rows) => setSelected(rows),
-                  }}
-                  size="middle"
+              <div className="factor-tab-content">
+                <FactorStatistics
                   loading={library.loading}
-                  rowKey={(r) => JSON.stringify([r.run_id, r.factor_id])}
-                  dataSource={data?.rows}
-                  locale={{
-                    emptyText: !library.loading && !library.error && !pool && !category && !batch && !query
-                      ? <Space direction="vertical">
-                          <Typography.Text type="secondary">正式因子库暂无已入库因子</Typography.Text>
-                          <Button type="link" onClick={() => setTab("admission")}>查看合格因子池</Button>
-                        </Space>
-                      : "暂无匹配的已入库因子",
-                  }}
-                  tableLayout="fixed"
-                  scroll={{ x: 1437 }}
-                  pagination={{
-                    current: page,
-
-                    pageSize,
-
-                    total: data?.total ?? 0,
-
-                    showSizeChanger: true,
-
-                    pageSizeOptions: [20, 50, 100],
-
-                    showTotal: (n) => `共 ${n} 条记录`,
-
-                    onChange: (p, s) => {
-                      setPage(s === pageSize ? p : 1)
-
-                      setPageSize(s)
-                    },
-                  }}
-                  columns={[
+                  items={[
                     {
-                      title: "因子名称",
+                      title: "已入库因子",
+                      value: statistics?.total,
+                      icon: <DatabaseOutlined />,
+                    },
 
-                      width: 160,
+                    {
+                      title: "覆盖股票池",
+                      value: statistics?.stock_pools,
+                      icon: <FolderOpenOutlined />,
+                      tone: "cyan",
+                    },
 
-                      render: (_, r) => (
-                        <Button
-                          type="link"
-                          size="small"
-                          onClick={() => openFactor(r)}
-                        >
-                          {r.name || "待命名"}
-                        </Button>
+                    {
+                      title: "已覆盖类别",
+                      value: statistics?.classified_categories,
+                      icon: <ApartmentOutlined />,
+                      tone: "violet",
+                    },
+
+                    {
+                      title: "已解读因子",
+                      value: statistics?.interpreted,
+                      icon: <SolutionOutlined />,
+                      tone: "teal",
+                    },
+
+                    {
+                      title: "解读完成率",
+                      value: factorRate(
+                        statistics?.interpreted,
+                        statistics?.total,
                       ),
-                    },
-
-                    {
-                      title: "表达式",
-
-                      width: 250,
-
-                      ellipsis: { showTitle: false },
-
-                      dataIndex: "expression",
-
-                      render: (v) => (
-                        <Typography.Paragraph
-                          ellipsis={{ rows: 1, tooltip: v }}
-                          style={{ marginBottom: 0 }}
-                        >
-                          {v}
-                        </Typography.Paragraph>
-                      ),
-                    },
-
-                    {
-                      title: "股票池",
-
-                      width: 120,
-
-                      dataIndex: "pool_id",
-
-                      render: (v) => names.get(v) ?? v,
-                    },
-
-                    {
-                      title: "主类别",
-
-                      width: 125,
-
-                      dataIndex: "category",
-
-                      render: (v) => <Tag>{v}</Tag>,
-                    },
-
-                    { title: "选股偏好", dataIndex: "preference", width: 230 },
-
-                    {
-                      title: "使用方向",
-
-                      width: 100,
-
-                      dataIndex: "direction",
-
-                      render: directionLabel,
-                    },
-
-                    {
-                      title: "因子解读",
-
-                      render: (_, r) =>
-                        r.interpretation_status === "ready" ? (
-                          <>
-                            <Typography.Paragraph
-                              ellipsis={{ rows: 2, tooltip: r.explanation }}
-                              style={{ marginBottom: 0 }}
-                            >
-                              {r.explanation}
-                            </Typography.Paragraph>
-                            {r.category === "待分类" && (
-                              <Tag color="gold">待复核</Tag>
-                            )}
-                          </>
-                        ) : (
-                          <Typography.Text type="secondary">
-                            待解读
-                          </Typography.Text>
-                        ),
+                      icon: <PieChartOutlined />,
+                      percent: true,
+                      hint: "已解读因子 / 已入库因子",
                     },
                   ]}
                 />
-              </Space>
+                {!library.loading && data && !library.error && !statistics && (
+                  <Alert
+                    showIcon
+                    type="warning"
+                    message="当前接口未返回统计数据，请确认后端已更新。"
+                  />
+                )}
+                <div className="factor-surface">
+                  <Flex
+                    gap={10}
+                    align="center"
+                    wrap
+                    className="factor-toolbar"
+                    aria-label="筛选条件"
+                  >
+                    <span className="factor-toolbar-label">
+                      <FilterOutlined /> 筛选条件
+                    </span>
+                    {poolFilter}
+                    <Select
+                      allowClear
+                      value={category}
+                      placeholder="全部主类别"
+                      style={{ width: 160 }}
+                      options={categories}
+                      onChange={(v) => {
+                        setCategory(v)
+
+                        setPage(1)
+                      }}
+                    />
+                    {batch && (
+                      <Button
+                        onClick={() => {
+                          setBatch(undefined)
+
+                          setSelected([])
+
+                          setPage(1)
+                        }}
+                      >
+                        清除批次筛选
+                      </Button>
+                    )}
+                    <Input.Search
+                      allowClear
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="名称、表达式或选股偏好"
+                      style={{ width: 260 }}
+                      onSearch={(v) => {
+                        setQuery(v.trim())
+
+                        setPage(1)
+                      }}
+                    />
+                    <Button onClick={resetFilters}>重置筛选</Button>
+                  </Flex>
+                  <Flex
+                    gap={10}
+                    align="center"
+                    wrap
+                    justify="space-between"
+                    className="factor-toolbar factor-actions"
+                    aria-label="因子操作"
+                  >
+                    {
+                      <Space>
+                        <Button
+                          type="primary"
+                          disabled={!selected.length}
+                          onClick={() => useSelected("composition")}
+                        >
+                          用于因子组合
+                        </Button>
+                        <Button
+                          disabled={!selected.length}
+                          onClick={() => useSelected("factor_backtest")}
+                        >
+                          用于批量回测
+                        </Button>
+                        {selected.length > 0 && (
+                          <Button type="link" onClick={() => setSelected([])}>
+                            清空已选（{selected.length}）
+                          </Button>
+                        )}
+                      </Space>
+                    }
+                    <Space>
+                      <Button
+                        title="补齐当前股票池缺失或未完成的模型解读"
+                        loading={submitting || !!jobId}
+                        onClick={backfill}
+                      >
+                        批量补齐解读
+                      </Button>
+                      <Button
+                        icon={<ReloadOutlined />}
+                        onClick={reload}
+                        loading={library.loading}
+                      >
+                        刷新
+                      </Button>
+                    </Space>
+                  </Flex>
+                  {library.loading && !data ? (
+                    <FactorTableSkeleton />
+                  ) : (
+                    <Table<Factor>
+                      className="factor-table factor-official-table"
+                      rowSelection={{
+                        preserveSelectedRowKeys: true,
+
+                        selectedRowKeys: selected.map((r) =>
+                          JSON.stringify([r.run_id, r.factor_id]),
+                        ),
+
+                        onChange: (_, rows) => setSelected(rows),
+                      }}
+                      size="middle"
+                      loading={library.loading}
+                      rowKey={(r) => JSON.stringify([r.run_id, r.factor_id])}
+                      dataSource={data?.rows}
+                      locale={{
+                        emptyText:
+                          !library.loading &&
+                          !library.error &&
+                          !pool &&
+                          !category &&
+                          !batch &&
+                          !query ? (
+                            <Space direction="vertical">
+                              <Typography.Text type="secondary">
+                                正式因子库暂无已入库因子
+                              </Typography.Text>
+                              <Button
+                                type="link"
+                                onClick={() => setTab("admission")}
+                              >
+                                查看合格因子池
+                              </Button>
+                            </Space>
+                          ) : (
+                            "暂无匹配的已入库因子"
+                          ),
+                      }}
+                      tableLayout="fixed"
+                      scroll={{ x: 1437, y: factorTableY }}
+                      pagination={{
+                        current: page,
+
+                        pageSize,
+
+                        total: data?.total ?? 0,
+
+                        showSizeChanger: true,
+
+                        pageSizeOptions: [20, 50, 100],
+
+                        showTotal: (n) => `共 ${n} 条记录`,
+
+                        onChange: (p, s) => {
+                          setPage(s === pageSize ? p : 1)
+
+                          setPageSize(s)
+                        },
+                      }}
+                      columns={[
+                        {
+                          title: "因子名称",
+
+                          width: 160,
+
+                          render: (_, r) => (
+                            <Button
+                              type="link"
+                              size="small"
+                              onClick={() => openFactor(r)}
+                            >
+                              {r.name || "待命名"}
+                            </Button>
+                          ),
+                        },
+
+                        {
+                          title: "表达式",
+
+                          width: 250,
+
+                          ellipsis: { showTitle: false },
+
+                          dataIndex: "expression",
+
+                          render: (value) => <FactorExpression value={value} />,
+                        },
+
+                        {
+                          title: "股票池",
+
+                          width: 120,
+
+                          dataIndex: "pool_id",
+
+                          render: (value) => (
+                            <FactorText value={names.get(value) ?? value} />
+                          ),
+                        },
+
+                        {
+                          title: "主类别",
+
+                          width: 125,
+
+                          dataIndex: "category",
+
+                          render: (value) => <FactorCategory value={value} />,
+                        },
+
+                        {
+                          title: "选股偏好",
+                          dataIndex: "preference",
+                          width: 200,
+                          render: (value) => <FactorText value={value} />,
+                        },
+
+                        {
+                          title: "使用方向",
+
+                          width: 100,
+
+                          dataIndex: "direction",
+
+                          render: (value) => <FactorDirection value={value} />,
+                        },
+
+                        {
+                          title: "因子解读",
+
+                          width: 420,
+
+                          render: (_, r) =>
+                            r.interpretation_status === "ready" ? (
+                              <div className="factor-inline-detail">
+                                <FactorText value={r.explanation} />
+                                {r.category === "待分类" && (
+                                  <Tag className="factor-tag factor-tone-amber">
+                                    待复核
+                                  </Tag>
+                                )}
+                              </div>
+                            ) : (
+                              <Typography.Text type="secondary">
+                                待解读
+                              </Typography.Text>
+                            ),
+                        },
+
+                      ]}
+                    />
+                  )}
+                </div>
+              </div>
             ),
           },
 
@@ -519,103 +664,142 @@ export function FactorLibraryPage({
 
             label: "因子分类表",
 
+            icon: <ApartmentOutlined />,
+
             children: (
-              <Space direction="vertical" className="full-width">
-                <Flex justify="space-between" gap={8} wrap>
-                  {poolFilter}
-                  <Button onClick={reload} loading={library.loading}>
-                    刷新
-                  </Button>
-                </Flex>
-                <Table<Category>
-                  rowKey="name"
-                  dataSource={data?.categories}
-                  loading={library.loading}
-                  scroll={{ x: 1130 }}
-                  pagination={false}
-                  columns={[
-                    { title: "主类别", dataIndex: "name", width: 126 },
+              <div className="factor-tab-content">
+                <div className="factor-surface">
+                  <Flex
+                    align="center"
+                    gap={10}
+                    wrap
+                    className="factor-toolbar"
+                    aria-label="筛选条件"
+                  >
+                    <span className="factor-toolbar-label">
+                      <FilterOutlined /> 筛选条件
+                    </span>
+                    {poolFilter}
+                    <Button
+                      className="factor-toolbar-end"
+                      icon={<ReloadOutlined />}
+                      onClick={reload}
+                      loading={library.loading}
+                    >
+                      刷新
+                    </Button>
+                  </Flex>
+                  {library.loading && !data ? (
+                    <FactorTableSkeleton />
+                  ) : (
+                    <Table<Category>
+                      className="factor-table factor-taxonomy-table"
+                      rowKey="name"
+                      dataSource={data?.categories}
+                      loading={library.loading}
+                      scroll={{ x: 1130, y: factorTableY }}
+                      pagination={false}
+                      columns={[
+                        {
+                          title: "主类别",
+                          dataIndex: "name",
+                          width: 126,
+                          render: (value) => <FactorCategory value={value} />,
+                        },
 
-                    { title: "分类依据", dataIndex: "description", width: 164 },
+                        {
+                          title: "分类依据",
+                          dataIndex: "description",
+                          width: 164,
+                        },
 
-                    {
-                      title: "偏好标签示例",
+                        {
+                          title: "偏好标签示例",
 
-                      width: 190,
+                          width: 190,
 
-                      render: (_, row) =>
-                        categoryExamples[row.name] ? (
-                          <Space size={[0, 4]} wrap>
-                            {categoryExamples[row.name].tags.map((tag) => (
-                              <Tag key={tag}>{tag}</Tag>
-                            ))}
-                          </Space>
-                        ) : (
-                          "—"
-                        ),
-                    },
+                          render: (_, row) =>
+                            categoryExamples[row.name] ? (
+                              <Space size={[0, 4]} wrap>
+                                {categoryExamples[row.name].tags.map((tag) => (
+                                  <Tag
+                                    className="factor-tag factor-tone-neutral"
+                                    key={tag}
+                                  >
+                                    {tag}
+                                  </Tag>
+                                ))}
+                              </Space>
+                            ) : (
+                              "—"
+                            ),
+                        },
 
-                    {
-                      title: "因子示例",
+                        {
+                          title: "因子示例",
 
-                      width: 235,
+                          width: 235,
 
-                      render: (_, row) =>
-                        categoryExamples[row.name]?.example ?? "—",
-                    },
+                          render: (_, row) =>
+                            categoryExamples[row.name]?.example ?? "—",
+                        },
 
-                    {
-                      title: "在什么股票池状态下值得考虑（理论假设）",
+                        {
+                          title: "在什么股票池状态下值得考虑（理论假设）",
 
-                      width: 295,
+                          width: 295,
 
-                      render: (_, row) => {
-                        const example = categoryExamples[row.name]
+                          render: (_, row) => {
+                            const example = categoryExamples[row.name]
 
-                        return example ? (
-                          <>
-                            <strong>{example.state}</strong>时，
-                            {example.hypothesis}
-                          </>
-                        ) : (
-                          "—"
-                        )
-                      },
-                    },
+                            return example ? (
+                              <>
+                                <strong>{example.state}</strong>时，
+                                {example.hypothesis}
+                              </>
+                            ) : (
+                              "—"
+                            )
+                          },
+                        },
 
-                    {
-                      title: "已确认表达式（去重）",
+                        {
+                          title: "已确认表达式（去重）",
 
-                      dataIndex: "count",
+                          dataIndex: "count",
 
-                      width: 120,
+                          align: "center",
 
-                      render: (v, r) => (
-                        <Button
-                          type="link"
-                          onClick={() => {
-                            setSelected([])
+                          width: 120,
 
-                            setCategory(r.name)
+                          render: (v, r) => (
+                            <Button
+                              type="link"
+                              onClick={() => {
+                                setSelected([])
 
-                            setPage(1)
+                                setCategory(r.name)
 
-                            setBatch(undefined)
+                                setPage(1)
 
-                            setQuery("")
+                                setBatch(undefined)
 
-                            setSearch("")
+                                setQuery("")
 
-                            setTab("factors")
-                          }}
-                        >
-                          {v}
-                        </Button>
-                      ),
-                    },
-                  ]}
-                />
-              </Space>
+                                setSearch("")
+
+                                setTab("factors")
+                              }}
+                            >
+                              {v}
+                            </Button>
+                          ),
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+              </div>
             ),
           },
 
@@ -623,6 +807,8 @@ export function FactorLibraryPage({
             key: "admission",
 
             label: "合格因子池",
+
+            icon: <ExperimentOutlined />,
 
             children: (
               <FactorAdmissionPage
@@ -641,14 +827,18 @@ export function FactorLibraryPage({
 
             label: "运行历史",
 
+            icon: <HistoryOutlined />,
+
             children: (
               <FactorRunHistory
+                libraryView
                 pools={pools.data?.pools ?? []}
                 onOpenRun={showBatch}
                 onConfirmed={reload}
                 onOpenFactors={(run) => {
                   setHistoryRun({
                     runId: run.run_id,
+
                     poolId: run.pool_id ?? undefined,
                   })
 
@@ -676,8 +866,8 @@ export function FactorLibraryPage({
                   label: "原始表达式",
 
                   children: (
-                    <Typography.Text copyable>
-                      {detail.expression}
+                    <Typography.Text copyable={{ text: detail.expression }}>
+                      <FactorExpression value={detail.expression} full />
                     </Typography.Text>
                   ),
                 },
@@ -688,8 +878,13 @@ export function FactorLibraryPage({
                   label: "实际使用表达式",
 
                   children: (
-                    <Typography.Text copyable>
-                      {detail.effective_expression}
+                    <Typography.Text
+                      copyable={{ text: detail.effective_expression }}
+                    >
+                      <FactorExpression
+                        value={detail.effective_expression}
+                        full
+                      />
                     </Typography.Text>
                   ),
                 },
@@ -699,7 +894,7 @@ export function FactorLibraryPage({
 
                   label: "使用方向",
 
-                  children: directionLabel(detail.direction),
+                  children: <FactorDirection value={detail.direction} />,
                 },
 
                 {
@@ -735,21 +930,46 @@ export function FactorLibraryPage({
                 },
 
                 { key: "source", label: "解读来源", children: detail.source },
-                ...(detail.model_interpretation ? [{
-                  key: "model", label: "大模型调用记录",
-                  children: <Space direction="vertical" size={2}>
-                    <Typography.Text>{detail.model_interpretation.model || "模型名称未记录"}</Typography.Text>
-                    {detail.model_interpretation.trigger && (
-                      <Typography.Text>{detail.model_interpretation.trigger === "automatic" ? "测试通过后自动解读" : "批量补齐解读"}</Typography.Text>
-                    )}
-                    {detail.model_interpretation.interpreted_at && (
-                      <Typography.Text>{new Date(detail.model_interpretation.interpreted_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</Typography.Text>
-                    )}
-                    {detail.model_interpretation.job_id && (
-                      <Typography.Text copyable>任务 {detail.model_interpretation.job_id}</Typography.Text>
-                    )}
-                  </Space>,
-                }] : []),
+
+                ...(detail.model_interpretation
+                  ? [
+                      {
+                        key: "model",
+                        label: "大模型调用记录",
+
+                        children: (
+                          <Space direction="vertical" size={2}>
+                            <Typography.Text>
+                              {detail.model_interpretation.model ||
+                                "模型名称未记录"}
+                            </Typography.Text>
+                            {detail.model_interpretation.trigger && (
+                              <Typography.Text>
+                                {detail.model_interpretation.trigger ===
+                                "automatic"
+                                  ? "测试通过后自动解读"
+                                  : "批量补齐解读"}
+                              </Typography.Text>
+                            )}
+                            {detail.model_interpretation.interpreted_at && (
+                              <Typography.Text>
+                                {new Date(
+                                  detail.model_interpretation.interpreted_at,
+                                ).toLocaleString("zh-CN", {
+                                  timeZone: "Asia/Shanghai",
+                                })}
+                              </Typography.Text>
+                            )}
+                            {detail.model_interpretation.job_id && (
+                              <Typography.Text copyable>
+                                任务 {detail.model_interpretation.job_id}
+                              </Typography.Text>
+                            )}
+                          </Space>
+                        ),
+                      },
+                    ]
+                  : []),
 
                 {
                   key: "batch",
@@ -843,6 +1063,6 @@ export function FactorLibraryPage({
           </Space>
         )}
       </Drawer>
-    </Card>
+    </section>
   )
 }

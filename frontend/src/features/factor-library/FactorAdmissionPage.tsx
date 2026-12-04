@@ -1,16 +1,13 @@
 import { useEffect, useState } from "react"
 
 import {
-  Alert,
-  App,
-  Button,
-  Flex,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Typography,
-} from "antd"
+  DatabaseOutlined,
+  FilterOutlined,
+  PieChartOutlined,
+  ReloadOutlined,
+} from "@ant-design/icons"
+
+import { Alert, App, Button, Flex, Select, Table, Tag, Tooltip } from "antd"
 
 import type { PoolInfo } from "../../api/client"
 
@@ -18,51 +15,123 @@ import { useApiData, useJobPolling } from "../../shared/api/base"
 
 import { fetchLibrary, startAdmission } from "./api"
 
-import { FactorStatistics } from "./FactorStatistics"
+import {
+  AdmissionDistribution,
+  admissionStatuses,
+  admissionStatusOrder,
+  FactorStatistics,
+  factorRate,
+} from "./FactorStatistics"
+
+import {
+  FactorCategory,
+  FactorExpression,
+  FactorTableSkeleton,
+  FactorText,
+  factorTableY,
+} from "./FactorDisplay"
 
 import type { AdmissionDecision, Factor } from "./api"
-
-const labels = { pending: "待处理", admitted: "已入库", rejected: "已拒绝" }
 
 const identity = (row: Factor) => JSON.stringify([row.run_id, row.factor_id])
 
 function Decision({ value }: { value?: AdmissionDecision }) {
-  if (!value) return <Tag>待处理</Tag>
+  const { label, tone, icon } = admissionStatuses[value?.status ?? "pending"]
 
-  return (
-    <Space direction="vertical" size={2}>
-      <span>
-        <Tag
-          color={
-            value.status === "admitted"
-              ? "green"
-              : value.status === "rejected"
-                ? "red"
-                : "default"
-          }
-        >
-          {labels[value.status]}
-        </Tag>
-        {value.reason}
-      </span>
+  const details = value && (
+    <dl className="factor-decision-details">
+      <dt>判定原因</dt>
+      <dd>{value.reason}</dd>
       {value.representative && (
-        <Typography.Text type="secondary">
-          代表因子 {value.representative.join(" / ")}
-        </Typography.Text>
+        <>
+          <dt>代表因子</dt>
+          <dd>{value.representative.join(" / ")}</dd>
+        </>
       )}
-      {value.correlation != null && (
-        <Typography.Text type="secondary">
-          相关性 {value.correlation.toFixed(4)} · {value.usable_days}{" "}
-          个共同有效交易日
-        </Typography.Text>
+      {value.usable_days != null && (
+        <>
+          <dt>共同有效交易日</dt>
+          <dd>{value.usable_days} 日</dd>
+        </>
       )}
       {value.start && (
-        <Typography.Text type="secondary">
-          {value.start} 至 {value.end} · 阈值 {value.threshold} ·{" "}
-          {value.computed_at?.replace("T", " ")}
-        </Typography.Text>
+        <>
+          <dt>检查区间</dt>
+          <dd>
+            {value.start} 至 {value.end ?? "—"}
+          </dd>
+        </>
       )}
-    </Space>
+      {value.threshold != null && (
+        <>
+          <dt>相关性阈值</dt>
+          <dd>{value.threshold}</dd>
+        </>
+      )}
+      {value.computed_at && (
+        <>
+          <dt>处理时间</dt>
+          <dd>{value.computed_at.replace("T", " ")}</dd>
+        </>
+      )}
+    </dl>
+  )
+
+  return (
+    <Tooltip title={details} trigger={["hover", "focus"]}>
+      <div className="factor-inline-detail" tabIndex={value ? 0 : undefined}>
+        <Tag icon={icon} className={`factor-tag factor-tone-${tone}`}>
+          {label}
+        </Tag>
+        {value?.reason && (
+          <span className="factor-ellipsis factor-muted">{value.reason}</span>
+        )}
+      </div>
+    </Tooltip>
+  )
+}
+
+function Correlation({ value }: { value?: AdmissionDecision }) {
+  const correlation = value?.correlation
+
+  if (correlation == null || !Number.isFinite(correlation))
+    return <span className="factor-muted">—</span>
+
+  const threshold = value?.threshold
+
+  const width = Math.min(100, Math.max(0, correlation * 100))
+
+  const marker =
+    threshold != null ? Math.min(100, Math.max(0, threshold * 100)) : null
+
+  const label = `相关性 ${correlation.toFixed(4)}${
+    threshold != null ? `，阈值 ${threshold}` : ""
+  }`
+
+  return (
+    <Tooltip title={label} trigger={["hover", "focus"]}>
+      <div
+        className={`factor-correlation factor-tone-${
+          threshold != null && correlation >= threshold ? "rose" : "blue"
+        }`}
+        tabIndex={0}
+        aria-label={label}
+      >
+        <span className="factor-correlation-track" aria-hidden="true">
+          <span
+            className="factor-correlation-fill"
+            style={{ width: `${width}%` }}
+          />
+          {marker != null && (
+            <span
+              className="factor-correlation-threshold"
+              style={{ left: `${marker}%` }}
+            />
+          )}
+        </span>
+        <span>{correlation.toFixed(4)}</span>
+      </div>
+    </Tooltip>
   )
 }
 
@@ -127,6 +196,7 @@ export function FactorAdmissionPage({
   )
 
   const statistics = list.error ? undefined : list.data?.statistics
+
   const pendingCount = statistics?.pending ?? 0
 
   const reload = list.reload
@@ -170,6 +240,7 @@ export function FactorAdmissionPage({
     try {
       const result = await startAdmission(
         pool,
+
         selected.map((v) => JSON.parse(v)),
       )
 
@@ -192,112 +263,71 @@ export function FactorAdmissionPage({
     if (r.pool_id && !names.has(r.pool_id)) names.set(r.pool_id, r.pool_id)
 
   return (
-    <Space direction="vertical" size={12} className="full-width">
+    <div className="factor-tab-content">
       <FactorStatistics
         loading={list.loading}
         items={[
-          { title: "合格因子总数", value: statistics?.total },
+          {
+            title: "合格因子总数",
+            value: statistics?.total,
+            icon: <DatabaseOutlined />,
+          },
 
-          { title: "待处理", value: statistics?.pending },
+          ...admissionStatusOrder.map((status) => ({
+            title: admissionStatuses[status].label,
 
-          { title: "已入库", value: statistics?.admitted },
+            value: statistics?.[status],
 
-          { title: "已拒绝", value: statistics?.rejected },
+            icon: admissionStatuses[status].icon,
+
+            tone: admissionStatuses[status].tone,
+          })),
+
+          {
+            title: "入库率",
+            value: factorRate(statistics?.admitted, statistics?.total),
+            icon: <PieChartOutlined />,
+            percent: true,
+            hint: "已入库 / 合格因子总数",
+          },
         ]}
+      />
+      <AdmissionDistribution
+        counts={statistics ?? {}}
+        total={statistics?.total}
       />
       {!list.loading && pendingCount > 0 && (
         <Alert
           type="warning"
           showIcon
           message={`处理提醒：当前范围内有 ${pendingCount.toLocaleString("zh-CN")} 个合格因子待处理`}
-          description="可选择同一股票池的待处理因子，发起相关性分析并入库。"
-          action={status !== "pending" && (
-            <Button size="small" disabled={busy} onClick={() => {
-              setStatus("pending")
-              setSelected([])
-              setPage(1)
-            }}>查看待处理</Button>
-          )}
+          description="可选择同一股票池的待处理因子，发起相关性筛选入库。"
+          action={
+            status !== "pending" && (
+              <Button
+                size="small"
+                disabled={busy}
+                onClick={() => {
+                  setStatus("pending")
+
+                  setSelected([])
+
+                  setPage(1)
+                }}
+              >
+                查看待处理
+              </Button>
+            )
+          }
         />
       )}
-      <Flex gap={8} wrap>
-        <Select
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          placeholder="全部股票池"
-          value={pool}
-          style={{ width: 200 }}
-          disabled={busy}
-          options={[...names].map(([value, label]) => ({ value, label }))}
-          onChange={(value) => {
-            setPool(value)
-
-            setBatch(undefined)
-
-            setSelected([])
-
-            setPage(1)
-          }}
-        />
-        <Select
-          value={status}
-          style={{ width: 130 }}
-          options={[
-            { value: "", label: "全部状态" },
-
-            ...Object.entries(labels).map(([value, label]) => ({
-              value,
-
-              label,
-            })),
-          ]}
-          onChange={(value) => {
-            setStatus(value)
-
-            setSelected([])
-
-            setPage(1)
-          }}
-        />
-        <Select
-          allowClear
-          showSearch
-          placeholder="全部来源批次"
-          value={batch}
-          style={{ width: 240 }}
-          options={(list.data?.runs ?? []).map((r) => ({
-            value: r.run_id,
-
-            label: r.run_id,
-          }))}
-          onChange={(value) => {
-            setBatch(value)
-
-            setSelected([])
-
-            setPage(1)
-          }}
-        />
-        <Button
-          type="primary"
-          disabled={!pool || !selected.length || busy}
-          onClick={submit}
-        >
-          相关性分析并入库{selected.length ? `（${selected.length}）` : ""}
-        </Button>
-        <Button disabled={busy} onClick={() => {
-          setPool(undefined)
-          setBatch(undefined)
-          setStatus("")
-          setSelected([])
-          setPage(1)
-        }}>重置筛选</Button>
-        <Button onClick={reload}>刷新</Button>
-      </Flex>
       {list.error && <Alert type="error" showIcon message={list.error} />}
       {!list.loading && list.data && !list.error && !statistics && (
-        <Alert showIcon type="warning" message="当前接口未返回统计数据，请确认后端已更新。" />
+        <Alert
+          showIcon
+          type="warning"
+          message="当前接口未返回统计数据，请确认后端已更新。"
+        />
       )}
       {list.data?.warnings.map((w) => (
         <Alert key={w} type="warning" message={w} />
@@ -314,98 +344,242 @@ export function FactorAdmissionPage({
           }
         />
       )}
-      <Table<Factor>
-        rowKey={identity}
-        loading={list.loading}
-        dataSource={list.data?.rows}
-        rowSelection={
-          pool
-            ? {
-                preserveSelectedRowKeys: true,
+      <div className="factor-surface">
+        <Flex
+          gap={10}
+          align="center"
+          wrap
+          className="factor-toolbar"
+          aria-label="筛选条件"
+        >
+          <span className="factor-toolbar-label">
+            <FilterOutlined /> 筛选条件
+          </span>
+          <Select
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder="全部股票池"
+            value={pool}
+            style={{ width: 200 }}
+            disabled={busy}
+            options={[...names].map(([value, label]) => ({ value, label }))}
+            onChange={(value) => {
+              setPool(value)
 
-                selectedRowKeys: selected,
+              setBatch(undefined)
 
-                onChange: (keys) => setSelected(keys.map(String)),
+              setSelected([])
 
-                getCheckboxProps: (row) => ({
-                  disabled:
-                    busy ||
-                    row.pool_id !== pool ||
-                    row.admission?.status !== "pending",
+              setPage(1)
+            }}
+          />
+          <Select
+            value={status}
+            style={{ width: 130 }}
+            options={[
+              { value: "", label: "全部状态" },
+
+              ...Object.entries(admissionStatuses).map(
+                ([value, { label }]) => ({
+                  value,
+
+                  label,
                 }),
-              }
-            : undefined
-        }
-        scroll={{ x: 1180 }}
-        pagination={{
-          current: page,
+              ),
+            ]}
+            onChange={(value) => {
+              setStatus(value)
 
-          pageSize: 20,
+              setSelected([])
 
-          total: list.data?.total ?? 0,
+              setPage(1)
+            }}
+          />
+          <Select
+            allowClear
+            showSearch
+            placeholder="全部来源批次"
+            value={batch}
+            style={{ width: 240 }}
+            options={(list.data?.runs ?? []).map((r) => ({
+              value: r.run_id,
 
-          showSizeChanger: false,
+              label: r.run_id,
+            }))}
+            onChange={(value) => {
+              setBatch(value)
 
-          onChange: setPage,
-        }}
-        columns={[
-          {
-            title: "因子名称",
+              setSelected([])
 
-            render: (_, r) => r.name || r.factor_id,
+              setPage(1)
+            }}
+          />
+          <Button
+            disabled={busy}
+            onClick={() => {
+              setPool(undefined)
 
-            width: 155,
-          },
+              setBatch(undefined)
 
-          {
-            title: "表达式",
+              setStatus("")
 
-            dataIndex: "expression",
+              setSelected([])
 
-            ellipsis: true,
+              setPage(1)
+            }}
+          >
+            重置筛选
+          </Button>
+        </Flex>
+        <Flex
+          gap={10}
+          align="center"
+          wrap
+          justify="space-between"
+          className="factor-toolbar factor-actions"
+          aria-label="入库操作"
+        >
+          <Button
+            type="primary"
+            disabled={!pool || !selected.length || busy}
+            loading={busy}
+            onClick={submit}
+          >
+            相关性筛选入库{selected.length ? `（${selected.length}）` : ""}
+          </Button>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={reload}
+            loading={list.loading}
+          >
+            刷新
+          </Button>
+        </Flex>
+        {list.loading && !list.data ? (
+          <FactorTableSkeleton />
+        ) : (
+          <Table<Factor>
+            className="factor-table"
+            size="middle"
+            tableLayout="fixed"
+            rowKey={identity}
+            loading={list.loading}
+            dataSource={list.data?.rows}
+            rowSelection={
+              pool
+                ? {
+                    preserveSelectedRowKeys: true,
 
-            width: 250,
-          },
+                    selectedRowKeys: selected,
 
-          {
-            title: "股票池",
+                    onChange: (keys) => setSelected(keys.map(String)),
 
-            dataIndex: "pool_id",
+                    getCheckboxProps: (row) => ({
+                      disabled:
+                        busy ||
+                        row.pool_id !== pool ||
+                        row.admission?.status !== "pending",
+                    }),
+                  }
+                : undefined
+            }
+            scroll={{ x: 1430, y: factorTableY }}
+            pagination={{
+              current: page,
 
-            render: (v) => names.get(v) || v,
-          },
+              pageSize: 20,
 
-          { title: "主类别", dataIndex: "category" },
+              total: list.data?.total ?? 0,
 
-          { title: "选股偏好", dataIndex: "preference" },
+              showSizeChanger: false,
 
-          {
-            title: "来源批次",
+              onChange: setPage,
+            }}
+            columns={[
+              {
+                title: "因子名称",
 
-            dataIndex: "run_id",
+                render: (_, r) => <FactorText value={r.name || r.factor_id} />,
 
-            ellipsis: true,
+                width: 155,
+              },
 
-            width: 160,
-          },
+              {
+                title: "表达式",
 
-          {
-            title: "生成时间",
+                dataIndex: "expression",
 
-            dataIndex: "created_at",
+                width: 250,
 
-            render: (v) => v?.replace("T", " ") || "—",
-          },
+                render: (value) => <FactorExpression value={value} />,
+              },
 
-          {
-            title: "入库状态",
+              {
+                title: "股票池",
 
-            render: (_, r) => <Decision value={r.admission} />,
+                dataIndex: "pool_id",
 
-            width: 300,
-          },
-        ]}
-      />
-    </Space>
+                render: (v) => <FactorText value={names.get(v) || v} />,
+
+                width: 120,
+              },
+
+              {
+                title: "主类别",
+                dataIndex: "category",
+                width: 125,
+                render: (value) => <FactorCategory value={value} />,
+              },
+
+              {
+                title: "选股偏好",
+                dataIndex: "preference",
+                width: 170,
+                render: (value) => <FactorText value={value} />,
+              },
+
+              {
+                title: "来源批次",
+
+                dataIndex: "run_id",
+
+                width: 160,
+
+                render: (value) => <FactorText value={value} />,
+              },
+
+              {
+                title: "生成时间",
+
+                dataIndex: "created_at",
+
+                width: 164,
+
+                render: (v) => <FactorText value={v?.replace("T", " ")} />,
+              },
+
+              {
+                title: "入库状态",
+
+                render: (_, r) => <Decision value={r.admission} />,
+
+                width: 210,
+              },
+
+              {
+                title: "相关性",
+
+                width: 146,
+
+                align: "right",
+
+                render: (_, row) => <Correlation value={row.admission} />,
+              },
+            ]}
+          />
+        )}
+      </div>
+    </div>
   )
 }

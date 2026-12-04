@@ -39,6 +39,12 @@ import {
 import { confirmationRow } from "./confirmation"
 
 import { RunConfirmation } from "./RunConfirmation"
+import {
+  FactorExpression,
+  FactorTableSkeleton,
+  FactorText,
+  factorTableY,
+} from "../factor-library/FactorDisplay"
 
 const { Text } = Typography
 
@@ -84,9 +90,11 @@ const storageLabel = (storage?: string | null): string => {
 function RunFactorPreview({
   runId,
   onConfirmed,
+  libraryView,
 }: {
   runId: string
   onConfirmed: () => void
+  libraryView?: boolean
 }) {
   const detailApi = useApiData(() => api.factorRun(runId), [runId])
 
@@ -137,7 +145,11 @@ function RunFactorPreview({
       dataIndex: "expression",
       width: 300,
 
-      render: (value: string) => (
+      render: (value: string) => libraryView ? (
+        <Text className="factor-history-expression" copyable={{ text: value }}>
+          <FactorExpression value={value} as="code" />
+        </Text>
+      ) : (
         <Text code copyable>
           {value}
         </Text>
@@ -222,6 +234,7 @@ function RunFactorPreview({
   ]
 
   if (detailApi.loading) {
+    if (libraryView) return <FactorTableSkeleton />
     return (
       <Spin size="small" tip="读取已存储的因子…">
         <div style={{ height: 48 }} />
@@ -278,7 +291,7 @@ function RunFactorPreview({
         columns={columns}
         dataSource={factors}
         pagination={{ pageSize: 5, showSizeChanger: false }}
-        scroll={{ x: 1750 }}
+        scroll={{ x: 1750, y: libraryView ? factorTableY : undefined }}
       />
     </Space>
   )
@@ -289,6 +302,7 @@ export function FactorRunHistory({
   onOpenFactors,
   onOpenRun,
   onConfirmed,
+  libraryView,
 }: {
   pools: PoolInfo[]
 
@@ -297,8 +311,10 @@ export function FactorRunHistory({
   onOpenRun: (runId: string) => void
 
   onConfirmed: () => void
+  libraryView?: boolean
 }) {
   const historyApi = useApiData(api.factorRuns)
+  const showSkeleton = libraryView && historyApi.loading && !historyApi.data
 
   const [historyPool, setHistoryPool] = useState("all")
 
@@ -375,7 +391,9 @@ export function FactorRunHistory({
       ellipsis: true,
 
       render: (value: string | null, record) =>
-        value || <Text type="secondary">{record.run_id}</Text>,
+        libraryView
+          ? <FactorText value={value || record.run_id} />
+          : value || <Text type="secondary">{record.run_id}</Text>,
     },
 
     {
@@ -530,7 +548,7 @@ export function FactorRunHistory({
           运行历史（MySQL）
         </Space>
       }
-      className="data-card"
+      className={libraryView ? "data-card factor-history-card" : "data-card"}
       extra={
         <Space wrap>
           <Select
@@ -607,7 +625,8 @@ export function FactorRunHistory({
               : ""}
             ；训练时长、运行设备与超参数写入 MySQL，展开行可查看明细。
           </Text>
-          <div className="factor-history-viewport">
+          {showSkeleton && <FactorTableSkeleton />}
+          <div className="factor-history-viewport" hidden={showSkeleton}>
             <Table
               rowKey="run_id"
               size="small"
@@ -616,7 +635,7 @@ export function FactorRunHistory({
               columns={historyColumns}
               dataSource={filteredHistoryRuns}
               pagination={{ pageSize: 8, showSizeChanger: false }}
-              scroll={{ x: 1250 }}
+              scroll={{ x: 1250, y: libraryView ? factorTableY : undefined }}
               locale={{ emptyText: <Empty description="还没有因子生成记录" /> }}
               expandable={{
                 expandedRowRender: (run) => (
@@ -739,6 +758,7 @@ export function FactorRunHistory({
                     </Space>
                     <RunFactorPreview
                       runId={run.run_id}
+                      libraryView={libraryView}
                       onConfirmed={() => {
                         historyApi.reload()
 
