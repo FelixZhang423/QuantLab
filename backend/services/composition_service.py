@@ -18,7 +18,6 @@ from errors import DomainError, make_error
 from repositories import clickhouse as live_db
 from repositories import company_source
 from repositories.composition_store import write_composition_manifest, write_latest_screen
-from repositories.factor_run_store import confirmed_records
 from repositories.job_store import update_job_status
 from repositories.panel_store import expression_fields, expression_lookback, load_panel_for_pool
 from repositories.snapshot_store import snapshot_manifest
@@ -47,44 +46,6 @@ def _saved_results_root() -> Path:
 
 def _composite_root() -> Path:
     return _saved_results_root() / "composite"
-
-
-def _factor_run_dir(run_id: str) -> Path:
-    run_dir = _safe_child(common.FACTOR_RUNS_ROOT, run_id)
-    if not (run_dir / "factor_run.json").is_file():
-        raise make_error(status_code=404, detail=f"因子运行不存在：{run_id}")
-    return run_dir
-
-
-def _run_manifest(run_dir: Path) -> Dict[str, Any]:
-    path = run_dir / "factor_run.json"
-    try:
-        manifest = _read_json(path)
-    except (OSError, ValueError) as exc:
-        raise make_error(status_code=500, detail=f"读取因子运行清单失败：{exc}") from None
-    if not isinstance(manifest, dict):
-        raise make_error(status_code=500, detail=f"因子运行清单格式无效：{path}")
-    return manifest
-
-
-def _confirmed_factor_rows(run_dir: Path) -> List[Dict[str, Any]]:
-    path = run_dir / "confirmation_manifest.json"
-    status = _read_json(path).get("status") if path.is_file() else None
-    if status != "finished":
-        raise make_error(
-            status_code=422,
-            detail=f"因子运行 {run_dir.name} 尚未完成有效性检验，请等待任务结束",
-        )
-    try:
-        rows = confirmed_records(run_dir)
-    except ValueError as exc:
-        raise make_error(status_code=422, detail=f"因子运行 {run_dir.name}：{exc}") from None
-    if not rows:
-        raise make_error(
-            status_code=422,
-            detail=f"因子运行 {run_dir.name} 没有 confirmed 因子，请先生成并确认因子",
-        )
-    return rows
 
 
 def _validate_composition_parameters(request: FactorCompositionRequest) -> Dict[str, Any]:
@@ -169,22 +130,16 @@ def _resolve_composition_window(
 def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, Any]:
     """提交等权因子组合 + TopK 选股回测任务。"""
     validated = _validate_composition_parameters(request)
-    run_ids = list(dict.fromkeys(str(item).strip() for item in request.factor_run_ids if str(item).strip()))
-    if not run_ids:
-        raise make_error(status_code=422, detail="请至少选择一个因子运行")
+    from services.factor_library import official_task_factors
 
-    requested_factor_ids: Optional[List[str]] = None
-    if request.factor_ids is not None:
-        requested_factor_ids = list(
-            dict.fromkeys(str(item).strip() for item in request.factor_ids if str(item).strip())
-        )
-        if not requested_factor_ids:
-            raise make_error(status_code=422, detail="factor_ids 不能为空列表；不传表示自动选择")
-        if len(requested_factor_ids) > validated["max_factors"]:
-            raise make_error(
-                status_code=422,
-                detail="max_factors 不能小于手动选择的因子数量",
-            )
+    if request.factor_run_ids or request.factor_ids is not None:
+        raise make_error(status_code=422, detail="新建组合请按正式因子库记录选择因子")
+    factors = official_task_factors(request.pool_id, request.library_factor_ids, factor_refs=request.factor_refs)
+    run_ids = list(dict.fromkeys(row["source_run_id"] for row in factors))
+    available_factor_ids = [row["library_factor_id"] for row in factors]
+    manual_selection = request.library_factor_ids is not None or request.factor_refs is not None
+    if manual_selection and len(factors) > validated["max_factors"]:
+        raise make_error(status_code=422, detail="max_factors 不能小于手动选择的因子数量")
 
     pool_manifest, _pool_codes, _pool_storage = _generation_pool_source(request.pool_id)
     try:
@@ -192,49 +147,7 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
     except ValueError as exc:
         raise make_error(status_code=422, detail=str(exc)) from None
 
-    run_manifests: List[Dict[str, Any]] = []
-    run_dirs: List[Path] = []
-    available_factor_ids: set[str] = set()
-    run_snapshots: set[str] = set()
-    for run_id in run_ids:
-        run_dir = _factor_run_dir(run_id)
-        manifest = _run_manifest(run_dir)
-        try:
-            company_source.resolve_data_source(None, manifest)
-        except ValueError as exc:
-            raise make_error(status_code=422, detail=f"因子运行 {run_id}：{exc}") from None
-        manifest_pool_id = str(manifest.get("pool_id") or "").strip()
-        if manifest_pool_id != request.pool_id:
-            raise make_error(
-                status_code=422,
-                detail=f"因子运行 {run_id} 属于股票池 {manifest_pool_id or '未知'}，与请求的 {request.pool_id} 不一致",
-            )
-        rows = _confirmed_factor_rows(run_dir)
-        available_factor_ids.update(
-            str(row.get("factor_id") or "").strip()
-            for row in rows
-            if str(row.get("factor_id") or "").strip()
-        )
-        if manifest.get("snapshot_id"):
-            run_snapshots.add(str(manifest["snapshot_id"]))
-        run_dirs.append(run_dir)
-        run_manifests.append(manifest)
-
-    if not available_factor_ids:
-        raise make_error(status_code=422, detail="所选因子运行没有可组合的 confirmed 因子")
-    if requested_factor_ids is not None:
-        missing = [factor_id for factor_id in requested_factor_ids if factor_id not in available_factor_ids]
-        if missing:
-            preview = "、".join(missing[:5])
-            suffix = " 等" if len(missing) > 5 else ""
-            raise make_error(
-                status_code=422,
-                detail=f"{len(missing)} 个因子不在所选运行中（示例：{preview}{suffix}），请刷新后重试",
-            )
-
     effective_snapshot_id = request.snapshot_id
-    if effective_snapshot_id is None and len(run_snapshots) == 1:
-        effective_snapshot_id = next(iter(run_snapshots))
     try:
         source_meta = (
             snapshot_manifest(effective_snapshot_id, snapshot_root=common.SNAPSHOT_ROOT)
@@ -252,17 +165,7 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
             status_code=422,
             detail="股票池与数据源签名不一致，请重新建池后再组合",
         )
-    for run_id, manifest in zip(run_ids, run_manifests):
-        run_signature = manifest.get("source_signature")
-        if run_signature not in (None, source_signature):
-            raise make_error(
-                status_code=422,
-                detail=f"因子运行 {run_id} 与数据源签名不一致，请重新生成因子后再组合",
-            )
-
     start, end, warnings = _resolve_composition_window(request, pool_manifest, source_meta)
-    if effective_snapshot_id is None and len(run_snapshots) > 1:
-        warnings.append("所选批次的来源快照不同，本次组合将使用统一行情快照重新计算因子信号。")
     if request.max_weight_per_stock * request.top_k < 1.0:
         warnings.append(
             "max_weight_per_stock 小于 1/top_k：TopK 组合无法满仓，"
@@ -276,7 +179,7 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
         )
     if len(available_factor_ids) < validated["max_factors"]:
         warnings.append(
-            f"候选 confirmed 因子只有 {len(available_factor_ids)} 个，"
+            f"正式库可用因子只有 {len(available_factor_ids)} 个，"
             f"低于 max_factors={validated['max_factors']}，组合将按实际数量收敛"
         )
 
@@ -302,7 +205,8 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
         "data_source": source,
         "pools_root": str(common.POOLS_ROOT),
         "pool_id": request.pool_id,
-        "factor_run_dirs": [str(path) for path in run_dirs],
+        "factor_run_dirs": [],
+        "library_factors": factors,
         "pool_manifest": pool_manifest,
         "pool_codes": _pool_codes,
         "outputs_root": str(common.RESULTS_ROOT),
@@ -319,8 +223,6 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
         "z_clip": request.z_clip,
         "target_horizon": request.target_horizon,
     }
-    if requested_factor_ids is not None:
-        payload["factor_ids"] = requested_factor_ids
 
     try:
         job_dir = create_platform_job(common.JOBS_ROOT, "compose_factors", payload)
@@ -342,14 +244,15 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
             "pool_id": request.pool_id,
             "data_source": source,
             "factor_run_ids": run_ids,
-            "factor_ids": requested_factor_ids,
+            "factor_ids": None,
+            "library_factor_ids": available_factor_ids,
             "candidate_total": len(available_factor_ids),
-            "selected_total": len(requested_factor_ids) if requested_factor_ids is not None else None,
+            "selected_total": len(factors) if manual_selection else None,
             "warnings": warnings,
             "request_summary": {
                 "pool_id": request.pool_id,
                 "factor_run_ids": run_ids,
-                "factor_ids": requested_factor_ids,
+                "library_factor_ids": available_factor_ids,
                 "mutual_ic_threshold": request.mutual_ic_threshold,
                 "z_clip": request.z_clip,
                 "sweep_sizes": validated["sweep_sizes"],

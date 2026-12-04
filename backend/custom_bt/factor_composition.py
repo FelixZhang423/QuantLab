@@ -158,7 +158,11 @@ def _candidate_from_record(index: int, record: Mapping[str, Any], default_pool_i
     canonical_expression = normalize_expression(canonical_expression)
     backtest_expression = str(_first_present(record, ["backtest_expression", "canonical_expression", "expression"]) or canonical_expression).strip()
     backtest_expression = normalize_expression(backtest_expression)
-    backtest_expression, orientation = orient_expression(backtest_expression, record)
+    if record.get("library_factor_id") is not None:
+        backtest_expression = str(record["effective_expression"])
+        orientation = {key: record.get(key) for key in ("effective_expression", "direction", "direction_source", "training_ic")}
+    else:
+        backtest_expression, orientation = orient_expression(backtest_expression, record)
     metrics: dict[str, float] = {}
     for key in [
         "score",
@@ -222,12 +226,19 @@ def load_composition_candidates(
             continue
         selected.append(candidate)
     metric_name = _metric_key(selection_metric)
+
+    def ranking_key(item: CompositionCandidate) -> tuple[float, float, str]:
+        value = item.metric(metric_name)
+        if np.isfinite(value):
+            return -value, 0.0, item.factor_id
+        training_ic = _as_float(item.raw.get("training_ic"))
+        if metric_name == "score" and item.raw.get("library_factor_id") is not None and np.isfinite(training_ic):
+            return float("inf"), -abs(training_ic), item.factor_id
+        return float("inf"), 0.0, item.factor_id
+
     return sorted(
         selected,
-        key=lambda item: (
-            -item.metric(metric_name) if np.isfinite(item.metric(metric_name)) else float("inf"),
-            item.factor_id,
-        ),
+        key=ranking_key,
     )
 
 
@@ -471,6 +482,7 @@ def _components_from_saved_weights(
             "training_ic": row.get("training_ic"),
             "direction": row.get("direction"),
             "direction_source": row.get("direction_source"),
+            **{key: row[key] for key in ("library_factor_id", "source_run_id", "source_factor_id", "category", "preference", "name") if key in row},
         }
         candidate = CompositionCandidate(
             factor_id=factor_id,
@@ -977,6 +989,7 @@ def compose_factors(
     as_of: str | None = None,
     pool_manifest: Mapping[str, Any] | None = None,
     pool_codes: Iterable[str] | None = None,
+    library_factors: list[dict] | None = None,
 ) -> dict[str, Any]:
     if z_clip is not None and (not np.isfinite(z_clip) or float(z_clip) <= 0):
         raise ValueError("z_clip must be a positive finite value")
@@ -1010,7 +1023,9 @@ def compose_factors(
     source_signature = company_source.source_signature()
     if source_signature and pool_manifest.get("source_signature") and source_signature != pool_manifest.get("source_signature"):
         raise ValueError("pool source signature does not match data source")
-    all_records: list[dict[str, Any]] = []
+    all_records: list[dict[str, Any]] = list(library_factors or [])
+    if library_factors is not None and (not all_records or any(row.get("pool_id") != pool_id for row in all_records)):
+        raise ValueError("正式因子与组合股票池不匹配或为空")
     run_manifests: list[dict[str, Any]] = []
     run_dirs = [Path(item).expanduser().resolve() for item in factor_run_dirs]
     saved_results_root = _saved_results_root(outputs_root)
@@ -1019,6 +1034,10 @@ def compose_factors(
         company_source.resolve_data_source(None, manifest)
         all_records.extend(records)
         run_manifests.append(manifest)
+    source_run_ids = list(dict.fromkeys(
+        [row["source_run_id"] for row in library_factors] if library_factors is not None
+        else [item.get("run_id") or path.name for item, path in zip(run_manifests, run_dirs)]
+    ))
     candidates = load_composition_candidates(
         all_records,
         pool_id=pool_id,
@@ -1182,7 +1201,7 @@ def compose_factors(
             "snapshot_id": snapshot_id,
             "source_snapshot_ids": parent_snapshots,
             "composition_id": composition_id,
-            "source_factor_run_ids": [item.get("run_id") or Path(run_dir).name for item, run_dir in zip(run_manifests, run_dirs)],
+            "source_factor_run_ids": source_run_ids,
             "selected_factor_ids": [component.factor_id for component in components],
             "selection_metric": selection_metric,
             "mutual_ic_threshold": float(mutual_ic_threshold),
@@ -1201,7 +1220,16 @@ def compose_factors(
             "positive_backtest": is_positive_backtest,
             "max_factors": int(size),
             "canonical_expression": expression,
-            "components": alpha_components(alpha_defs),
+            "components": [
+                {
+                    **definition,
+                    "effective_expression": component.candidate.backtest_expression,
+                    **{key: component.candidate.raw[key] for key in (
+                        "library_factor_id", "source_run_id", "source_factor_id", "direction", "category", "preference",
+                    ) if key in component.candidate.raw},
+                }
+                for definition, component in zip(alpha_components(alpha_defs), components)
+            ],
             "optimization": {
                 "method": optimization.method,
                 "factor_count": len(components),
@@ -1235,6 +1263,9 @@ def compose_factors(
                 "segments": component.candidate.raw.get("segments"),
                 "direction_source": component.candidate.raw.get("direction_source"),
                 "effective_expression": component.candidate.backtest_expression,
+                **{key: component.candidate.raw[key] for key in (
+                    "library_factor_id", "source_run_id", "source_factor_id", "category", "preference", "name",
+                ) if key in component.candidate.raw},
             }
             for component in components
         ]
@@ -1268,10 +1299,6 @@ def compose_factors(
         if progress_callback is not None:
             progress_callback({"stage": "backtesting", "current_size": size, "completed_sizes": completed_sizes})
     write_run_outputs(output_base, composition_id, summary_rows, full_selection.admission_log or [], full_selection.rejections)
-    source_factor_run_ids = [
-        item.get("run_id") or Path(run_dir).name
-        for item, run_dir in zip(run_manifests, run_dirs)
-    ]
     default_size = max(completed_sizes) if completed_sizes else None
     composition_manifest = {
         "composition_id": composition_id,
@@ -1280,7 +1307,7 @@ def compose_factors(
         "data_source": source,
         "snapshot_id": snapshot_id,
         "source_snapshot_ids": parent_snapshots,
-        "source_factor_run_ids": source_factor_run_ids,
+        "source_factor_run_ids": source_run_ids,
         "run_dirs": [str(item) for item in run_dirs],
         "weight_method": "equal",
         "selection_metric": selection_metric,

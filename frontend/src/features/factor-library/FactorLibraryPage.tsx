@@ -237,31 +237,12 @@ export function FactorLibraryPage({
   const useSelected = (target: "composition" | "factor_backtest") => {
     const poolIds = new Set(selected.map((row) => row.pool_id))
 
-    const runIds = [...new Set(selected.map((row) => row.run_id))]
-
-    const factorIds = selected.map((row) => row.factor_id)
-
+    const libraryFactorIds = selected.map((row) => row.library_factor_id)
     if (!selected.length || poolIds.size !== 1)
-      return message.warning("请勾选同一股票池的合格因子")
-
-    if (selected.some((row) => !row.local_available))
-      return message.warning(
-        "所选因子的运行产物仅在数据库存档，请在保存运行目录的实例执行",
-      )
-
-    if (target === "factor_backtest" && runIds.length !== 1)
-      return message.warning("批量回测需要同一来源批次")
-
-    if (new Set(factorIds).size !== factorIds.length)
-      return message.warning("所选批次含同编号因子，请保留一个来源")
-
-    navigate(
-      target,
-
-      undefined,
-
-      JSON.stringify({ poolId: selected[0].pool_id, runIds, factorIds }),
-    )
+      return message.warning("请勾选同一股票池的正式因子")
+    if (libraryFactorIds.some((id) => id == null))
+      return message.warning("部分记录缺少正式因子库编号，请更新后端并刷新")
+    navigate(target, undefined, JSON.stringify({ poolId: selected[0].pool_id, libraryFactorIds }))
   }
 
   const showBatch = (id: string) => navigate("factor_generation", undefined, id)

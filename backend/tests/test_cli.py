@@ -28,8 +28,6 @@ class CLITests(unittest.TestCase):
                 "compose-factors",
                 "--pool",
                 "pool_a",
-                "--factor-run",
-                "run_a",
                 "--config",
                 "config.yaml",
                 "--target-horizon",
@@ -58,20 +56,18 @@ class CLITests(unittest.TestCase):
                 "compose-factors",
                 "--pool",
                 "pool_a",
-                "--factor-run",
-                "run_a",
                 "--config",
                 "config.yaml",
-                "--factor-id",
-                "f1",
-                "--factor-id",
-                "f2",
+                "--library-factor-id",
+                "1",
+                "--library-factor-id",
+                "2",
                 "--z-clip",
                 "3",
             ]
         )
 
-        self.assertEqual(args.factor_id, ["f1", "f2"])
+        self.assertEqual(args.library_factor_id, [1, 2])
         self.assertAlmostEqual(args.z_clip, 3.0)
         self.assertFalse(hasattr(args, "weight_method"))
 

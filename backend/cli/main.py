@@ -116,16 +116,33 @@ def confirm_factors_cmd(args: argparse.Namespace) -> None:
 
 
 def backtest_factors_cmd(args: argparse.Namespace) -> None:
+    from uuid import uuid4
+
+    from repositories.pool_store import load_pool_codes, load_pool_manifest
+    from repositories.mysql_store import fetch_pool
+    from services.factor_library import official_task_factors
+
     cfg = _load_config(args.config)
-    factor_run = Path(args.factor_run).expanduser()
-    if not factor_run.is_absolute():
-        factor_run = _resolve_path(cfg.get("factor_runs_root", str(FACTOR_RUNS_ROOT)), args.config) / factor_run
+    factors = official_task_factors(args.pool, args.library_factor_id)
+    pools_root = _resolve_path(cfg.get("pools_root", str(POOLS_ROOT)), args.config)
+    try:
+        pool_manifest = load_pool_manifest(pools_root, args.pool)
+        pool_codes = load_pool_codes(pools_root, args.pool)
+    except FileNotFoundError:
+        stored = fetch_pool(args.pool)
+        if not stored:
+            raise
+        pool_manifest, pool_codes = stored["manifest"], stored["codes"]
     result = backtest_accepted_factors(
         snapshot_root=_resolve_path(cfg.get("snapshot_root", str(SNAPSHOT_ROOT)), args.config),
         snapshot_id=cfg.get("snapshot_id"),
         as_of=cfg.get("as_of"),
-        pools_root=_resolve_path(cfg.get("pools_root", str(POOLS_ROOT)), args.config),
-        factor_run_dir=factor_run,
+        pools_root=pools_root,
+        factor_run_dir=None,
+        library_factors=factors,
+        pool_manifest=pool_manifest,
+        pool_codes=pool_codes,
+        backtest_id=f"library_{uuid4().hex}",
         outputs_root=_resolve_path(cfg.get("outputs_root", str(RESULTS_ROOT)), args.config),
         backtest_config=cfg["backtest"],
         expected_pool_id=args.pool,
@@ -141,21 +158,18 @@ def _parse_int_list(value: str | None) -> List[int] | None:
 
 
 def compose_factors_cmd(args: argparse.Namespace) -> None:
+    from services.factor_library import official_task_factors
+
     cfg = _load_config(args.config)
-    factor_runs_root = _resolve_path(cfg.get("factor_runs_root", str(FACTOR_RUNS_ROOT)), args.config)
-    factor_run_dirs = []
-    for item in args.factor_run:
-        path = Path(item).expanduser()
-        if not path.is_absolute():
-            path = factor_runs_root / path
-        factor_run_dirs.append(path)
+    factors = official_task_factors(args.pool, args.library_factor_id)
     result = compose_factors(
         snapshot_root=_resolve_path(cfg.get("snapshot_root", str(SNAPSHOT_ROOT)), args.config),
         snapshot_id=cfg.get("snapshot_id"),
         as_of=cfg.get("as_of"),
         pools_root=_resolve_path(cfg.get("pools_root", str(POOLS_ROOT)), args.config),
         pool_id=args.pool,
-        factor_run_dirs=factor_run_dirs,
+        factor_run_dirs=[],
+        library_factors=factors,
         outputs_root=_resolve_path(cfg.get("outputs_root", str(RESULTS_ROOT)), args.config),
         backtest_config=cfg["backtest"],
         selection_metric=args.selection_metric,
@@ -167,7 +181,6 @@ def compose_factors_cmd(args: argparse.Namespace) -> None:
         mutual_ic_threshold=args.mutual_ic_threshold,
         sweep_sizes=_parse_int_list(args.sweep_sizes),
         max_factors=args.max_factors,
-        factor_ids=args.factor_id,
         z_clip=args.z_clip,
         target_horizon=args.target_horizon,
         min_marginal_ic_improvement=args.min_marginal_ic_improvement,
@@ -299,12 +312,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_confirm.set_defaults(func=confirm_factors_cmd)
     p_factor_backtest = sub.add_parser("backtest-factors")
     p_factor_backtest.add_argument("--pool", required=True)
-    p_factor_backtest.add_argument("--factor-run", required=True)
+    p_factor_backtest.add_argument("--library-factor-id", type=int, action="append")
     p_factor_backtest.add_argument("--config", required=True)
     p_factor_backtest.set_defaults(func=backtest_factors_cmd)
     p_compose = sub.add_parser("compose-factors")
     p_compose.add_argument("--pool", required=True)
-    p_compose.add_argument("--factor-run", required=True, action="append")
     p_compose.add_argument("--config", required=True)
     p_compose.add_argument("--selection-metric", default="score")
     p_compose.add_argument("--min-score", type=float, default=None)
@@ -315,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_compose.add_argument("--mutual-ic-threshold", type=float, default=0.99)
     p_compose.add_argument("--sweep-sizes", default=None, help="Comma/newline separated sizes, e.g. 10,20,30")
     p_compose.add_argument("--max-factors", type=int, default=100)
-    p_compose.add_argument("--factor-id", action="append", default=None, help="Only compose these factor ids; repeatable")
+    p_compose.add_argument("--library-factor-id", type=int, action="append", help="Only compose these official library IDs; repeatable")
     p_compose.add_argument("--z-clip", type=float, default=None, help="Clip daily cross-section z-scores to +/- this value")
     p_compose.add_argument("--target-horizon", type=int, default=20)
     p_compose.add_argument("--min-marginal-ic-improvement", type=float, default=None)

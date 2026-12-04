@@ -52,7 +52,7 @@ def _emit(callback: ProgressCallback | None, payload: Dict[str, Any]) -> None:
 
 def backtest_accepted_factors(
     pools_root: str | Path,
-    factor_run_dir: str | Path,
+    factor_run_dir: str | Path | None,
     outputs_root: str | Path,
     backtest_config: Dict[str, Any],
     expected_pool_id: str | None = None,
@@ -63,6 +63,9 @@ def backtest_accepted_factors(
     snapshot_root: str | Path | None = None,
     snapshot_id: str | None = None,
     as_of: str | None = None,
+    library_factors: list[dict] | None = None,
+    pool_manifest: dict | None = None,
+    pool_codes: list[str] | None = None,
 ) -> dict:
     """Backtest accepted factors against the exact generation pool.
 
@@ -70,41 +73,46 @@ def backtest_accepted_factors(
     因子运行用不同参数重复回测时互相覆盖；不传时保持旧的 ``factor/<pool>/<run>``
     目录结构。``factor_ids`` 为空表示回测全部合格因子。
     """
-    factor_path = Path(factor_run_dir).expanduser().resolve()
     backtest_id = _validate_backtest_id(backtest_id)
-    run_manifest_path = factor_path / "factor_run.json"
-    if not run_manifest_path.exists():
-        raise FileNotFoundError(f"factor run manifest is missing: {run_manifest_path}")
-    run_manifest = json.loads(run_manifest_path.read_text(encoding="utf-8"))
-    pool_id = run_manifest.get("pool_id")
-    if not pool_id:
-        raise ValueError("factor run is missing pool_id")
-    if expected_pool_id is not None and pool_id != expected_pool_id:
-        raise ValueError(
-            f"factor run pool_id {pool_id!r} does not match requested pool_id {expected_pool_id!r}"
-        )
-    pool_manifest = load_pool_manifest(pools_root, pool_id)
+    if library_factors is not None:
+        if not expected_pool_id or not pool_manifest or not pool_codes or not library_factors:
+            raise ValueError("正式因子回测缺少股票池或入库因子")
+        pool_id = expected_pool_id
+        if any(row.get("pool_id") != pool_id for row in library_factors):
+            raise ValueError("正式因子与股票池不匹配")
+        accepted = library_factors
+        run_manifest = {}
+        factor_path = None
+        batch_group = "_library"
+        codes = pool_codes
+        canonical = [row["effective_expression"] for row in accepted]
+    else:
+        factor_path = Path(factor_run_dir).expanduser().resolve()
+        batch_group = factor_path.name
+        run_manifest = json.loads((factor_path / "factor_run.json").read_text(encoding="utf-8"))
+        pool_id = run_manifest.get("pool_id")
+        if not pool_id or (expected_pool_id is not None and pool_id != expected_pool_id):
+            raise ValueError(f"factor run pool_id {pool_id!r} does not match requested pool_id {expected_pool_id!r}")
+        pool_manifest = load_pool_manifest(pools_root, pool_id)
+        codes = load_pool_codes(pools_root, pool_id)
+        accepted = confirmed_records(factor_path)
+        canonical = []
+        for record in accepted:
+            if not record.get("expression"):
+                continue
+            try:
+                canonical.append(canonicalize_alphagen(str(record["expression"])))
+            except ExpressionAdapterError:
+                continue
     source = company_source.resolve_data_source(data_source, pool_manifest)
-    company_source.resolve_data_source(None, run_manifest)
+    if run_manifest:
+        company_source.resolve_data_source(None, run_manifest)
     source_signature = company_source.source_signature()
     if source_signature != pool_manifest.get("source_signature"):
         raise ValueError("pool source signature does not match data source")
     if run_manifest.get("source_signature") not in (None, source_signature):
         raise ValueError("factor run source signature does not match data source")
-
-    codes = load_pool_codes(pools_root, pool_id)
-    run_fields = [str(field) for field in (run_manifest.get("fields") or [])]
-    accepted = confirmed_records(factor_path)
-    canonical = []
-    for record in accepted:
-        if not record.get("expression"):
-            continue
-        try:
-            canonical.append(canonicalize_alphagen(str(record["expression"])))
-        except ExpressionAdapterError:
-            # The execution loop records individual malformed candidates as failures.
-            continue
-    fields = sorted(set(run_fields) | set(expression_fields(canonical)))
+    fields = sorted(set(run_manifest.get("fields") or []) | set(expression_fields(canonical)))
     config = BacktestConfig(**backtest_config)
     snapshot_id = snapshot_id or run_manifest.get("snapshot_id")
     panel = load_panel_for_pool(source, codes, config, pool_id=pool_id, fields=fields,
@@ -114,15 +122,14 @@ def backtest_accepted_factors(
     if panel.empty:
         raise ValueError("no panel rows remain for factor backtest")
     config = BacktestConfig(**backtest_config)
-    output_dir = _saved_results_root(outputs_root) / "factor" / pool_id / factor_path.name
+    output_dir = _saved_results_root(outputs_root) / "factor" / pool_id / batch_group
     if backtest_id:
         output_dir = output_dir / backtest_id
     output_dir.mkdir(parents=True, exist_ok=True)
-    run_key_prefix = f"factor/{pool_id}/{factor_path.name}"
+    run_key_prefix = f"factor/{pool_id}/{batch_group}"
     if backtest_id:
         run_key_prefix = f"{run_key_prefix}/{backtest_id}"
 
-    accepted = confirmed_records(factor_path)
     indexed: List[Dict[str, Any]] = []
     benchmark = equal_weight_benchmark(panel, config)
     random_returns = random_topk_returns(panel, config)
@@ -151,7 +158,7 @@ def backtest_accepted_factors(
         {
             "stage": "running",
             "pool_id": pool_id,
-            "factor_run_id": factor_path.name,
+            "factor_run_id": batch_group,
             "backtest_id": backtest_id,
             "accepted_count": len(accepted),
             "selected_count": len(selected),
@@ -179,9 +186,16 @@ def backtest_accepted_factors(
                 canonical_expression = str(
                     record.get("canonical_expression") or canonicalize_alphagen(expression)
                 )
-                translated = str(record.get("backtest_expression") or canonical_expression)
-                translated, orientation = orient_expression(translated, record)
-                validate_backtest_expression(canonical_expression, panel)
+                trace = {key: record[key] for key in (
+                    "library_factor_id", "source_run_id", "source_factor_id", "category", "preference", "name",
+                ) if key in record}
+                if library_factors is not None:
+                    translated = record["effective_expression"]
+                    orientation = {key: record.get(key) for key in ("effective_expression", "direction", "direction_source", "training_ic")}
+                else:
+                    translated = str(record.get("backtest_expression") or canonical_expression)
+                    translated, orientation = orient_expression(translated, record)
+                validate_backtest_expression(translated if library_factors is not None else canonical_expression, panel)
                 alpha = __import__("adapters.expressions", fromlist=["evaluate_expression"]).evaluate_expression(
                     translated,
                     panel,
@@ -201,10 +215,11 @@ def backtest_accepted_factors(
                         "run_key": run_key,
                         "canonical_expression": canonical_expression,
                         **orientation,
+                        **trace,
                         "pool_id": pool_id,
                         "data_source": source,
-        "snapshot_id": snapshot_id,
-                        "factor_run_id": factor_path.name,
+                        "snapshot_id": snapshot_id,
+                        "factor_run_id": batch_group,
                         "backtest_id": backtest_id,
                         "generation_metrics": {
                             key: record.get(key)
@@ -218,6 +233,7 @@ def backtest_accepted_factors(
                     "canonical_expression": canonical_expression,
                     "backtest_expression": translated,
                     **orientation,
+                    **trace,
                     "pool_id": pool_id,
                     "accepted": True,
                     "run_key": run_key,
@@ -235,7 +251,7 @@ def backtest_accepted_factors(
             {
                 "stage": "running" if position < len(selected) else "finished",
                 "pool_id": pool_id,
-                "factor_run_id": factor_path.name,
+                "factor_run_id": batch_group,
                 "backtest_id": backtest_id,
                 "accepted_count": len(accepted),
                 "selected_count": len(selected),
@@ -254,8 +270,9 @@ def backtest_accepted_factors(
         "pool_id": pool_id,
         "data_source": source,
         "snapshot_id": snapshot_id,
-        "factor_run_id": factor_path.name,
-        "factor_run_dir": str(factor_path),
+        "factor_run_id": batch_group,
+        "factor_run_dir": str(factor_path) if factor_path else None,
+        "source_run_ids": sorted({row["source_run_id"] for row in accepted}) if library_factors is not None else [],
         "output_dir": str(output_dir),
         "run_key_prefix": run_key_prefix,
         "accepted_count": len(accepted),

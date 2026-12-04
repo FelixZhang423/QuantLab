@@ -1,4 +1,6 @@
-import { runsWithSelection, type LibrarySelection } from "../factor-library/selection";
+import { marketHypothesis } from "./marketHypothesis";
+import type { LibrarySelection } from "../factor-library/selection";
+import { fetchOfficialFactors, type Factor } from "../factor-library/api";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Descriptions, Divider, Empty, Flex,
@@ -16,21 +18,14 @@ import { ApiError } from "../../shared/api/base";
 import type { PageNav } from "../../app/navigation";
 import {
   api, useApiData, useJobPolling,
-  type AcceptedFactor, type CompositionFactorWeight, type CompositionScreenRow,
+  type CompositionFactorWeight, type CompositionScreenRow,
   type CompositionSizeEntry, type CompositionSummary,
-  type FactorCompositionRequest, type FactorCompositionResponse, type FactorRunDetail,
-  type FactorRunSummary,
+  type FactorCompositionRequest, type FactorCompositionResponse,
 } from "../../api/client";
 
 const { Text } = Typography;
 
-const LIQUIDITY_EXAMPLE = new Map([
-  ["factor_0009_8960c5c86a", 1],
-  ["factor_0007_58fd825bf6", 1],
-  ["factor_0019_bf07975b12", -1],
-]);
-
-type CandidateRow = AcceptedFactor & { run_id: string; run_label: string };
+type CandidateRow = Factor & { library_factor_id: number };
 type SelectionMode = "auto" | "manual";
 type RebalanceFreq = "1D" | "1W" | "2W" | "1M";
 
@@ -56,12 +51,6 @@ const fmtDateTime = (value: string | null | undefined): string =>
 
 const methodLabel = (method: string | null | undefined): string =>
   method === "equal" ? "等权 1/N" : method === "mse" ? "MSE 优化" : method ?? "—";
-
-const usableRun = (run: FactorRunSummary): boolean =>
-  run.local_available !== false
-  && run.has_accepted
-  && run.confirmation_status === "finished"
-  && (run.confirmed_count ?? 0) > 0;
 
 const STAGE_LABELS: Record<string, string> = {
   queued: "任务排队中",
@@ -92,13 +81,12 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
 
   const [poolId, setPoolId] = useState<string | undefined>(initialSelection?.poolId ?? initialResult?.[0]);
   const [resultRunIds, setResultRunIds] = useState(initialResult?.[2] ?? []);
-  const [runIds, setRunIds] = useState<string[]>(initialSelection?.runIds ?? []);
   const [selectionMode, setSelectionMode] = useState<SelectionMode>(initialSelection ? "manual" : "auto");
   const [maxFactors, setMaxFactors] = useState(20);
   const [sizes, setSizes] = useState<number[]>([5, 10, 20]);
   const [mutualIc, setMutualIc] = useState(0.8);
   const [zClip, setZClip] = useState<number | null>(3);
-  const [selectedFactorIds, setSelectedFactorIds] = useState<string[]>(initialSelection?.factorIds ?? []);
+  const [selectedFactorIds, setSelectedFactorIds] = useState<number[]>(initialSelection?.libraryFactorIds ?? []);
   const [topK, setTopK] = useState(50);
   const [maxWeight, setMaxWeight] = useState(0.03);
   const [rebalance, setRebalance] = useState<RebalanceFreq>("1D");
@@ -126,24 +114,10 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     setPoolId(pools[0].pool_id);
   }, [pools, poolId]);
 
-  const runsApi = useApiData(
-    () => (poolId
-      ? runsWithSelection(poolId, initialSelection)
-      : Promise.resolve({ total: 0, runs: [] as FactorRunSummary[] })),
-    [poolId],
-  );
-  const usableRuns = useMemo(
-    () => (runsApi.data?.runs ?? []).filter(
-      (run) => usableRun(run) && (!poolId || run.pool_id === poolId),
-    ),
-    [runsApi.data, poolId],
-  );
-
   useEffect(() => {
     if (lastPoolRef.current === (poolId ?? null)) return;
     lastPoolRef.current = poolId ?? null;
     setResultRunIds([]);
-    setRunIds([]);
     setSelectedFactorIds([]);
     setCompositionId(null);
     setActiveSize(null);
@@ -153,61 +127,14 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     finishedRef.current = null;
   }, [poolId]);
 
-  useEffect(() => {
-    if (!runsApi.data || runsApi.loading) return;
-    setRunIds((current) => {
-      const allowed = new Set(usableRuns.map((run) => run.run_id));
-      const kept = current.filter((id) => allowed.has(id));
-      return kept.length === current.length ? current : kept;
-    });
-  }, [usableRuns, runsApi.data, runsApi.loading]);
-
-  useEffect(() => {
-    if (runIds.length === 0 && usableRuns.length === 1) {
-      setRunIds([usableRuns[0].run_id]);
-    }
-  }, [runIds.length, usableRuns]);
-
-  const runKey = useMemo(() => [...runIds].sort().join("|"), [runIds]);
-  const previousRunKey = useRef(runKey);
-  useEffect(() => {
-    if (resultsOnly || previousRunKey.current === runKey) return;
-    previousRunKey.current = runKey;
-    setSelectedFactorIds([]);
-    setCompositionId(null);
-    setActiveSize(null);
-    setJobId(null);
-    setSubmission(null);
-    setJobWarnings([]);
-    finishedRef.current = null;
-  }, [runKey]);
-
   const detailsApi = useApiData(
-    () => (runIds.length
-      ? Promise.all(runIds.map((runId) => api.factorRun(runId)))
-      : Promise.resolve([] as FactorRunDetail[])),
-    [runKey],
+    () => poolId && !resultsOnly ? fetchOfficialFactors(poolId) : Promise.resolve([]),
+    [poolId, resultsOnly],
   );
-  const detailByRun = useMemo(
-    () => new Map((detailsApi.data ?? []).map((detail) => [detail.run_id, detail])),
-    [detailsApi.data],
-  );
-  const candidateRows = useMemo(() => {
-    const rows = new Map<string, CandidateRow>();
-    for (const runId of runIds) {
-      const detail = detailByRun.get(runId);
-      if (!detail) continue;
-      for (const factor of detail.confirmed_factors ?? []) {
-        if (rows.has(factor.factor_id)) continue;
-        rows.set(factor.factor_id, {
-          ...factor,
-          run_id: runId,
-          run_label: detail.run_name || runId,
-        });
-      }
-    }
-    return [...rows.values()].sort((left, right) => asNumber(right.score) - asNumber(left.score));
-  }, [runIds, detailByRun]);
+  const candidateRows = (detailsApi.data ?? []).filter(row => row.pool_id === poolId)
+    .sort((a, b) => asNumber(b.score ?? Math.abs(b.training_ic ?? 0)) - asNumber(a.score ?? Math.abs(a.training_ic ?? 0)));
+  const availableIds = new Set(candidateRows.map(row => row.library_factor_id));
+  const selectedLibraryIds = selectedFactorIds.filter(id => availableIds.has(id));
 
   const historyApi = useApiData(
     () => (poolId
@@ -254,9 +181,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const screen = preview ?? storedScreen;
   const screenSummary = screen ?? detail?.result.screen ?? null;
   const screeningPool = pools.find((pool) => pool.pool_id === poolId);
-  const showLiquidityExample = detail?.weights.length === LIQUIDITY_EXAMPLE.size
-    && new Set(detail.weights.map((row) => row.factor_id)).size === LIQUIDITY_EXAMPLE.size
-    && detail.weights.every((row) => LIQUIDITY_EXAMPLE.get(row.factor_id) === row.direction);
+
 
 
   useEffect(() => {
@@ -310,7 +235,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             ? 5
             : 0;
 
-  const effectiveMax = selectionMode === "manual" ? selectedFactorIds.length : maxFactors;
+  const effectiveMax = selectionMode === "manual" ? selectedLibraryIds.length : maxFactors;
   const desiredSizes = useMemo(() => [...sizes].sort((left, right) => left - right), [sizes]);
   const effectiveSizes = useMemo(() => {
     const allowed = desiredSizes.filter((size) => size <= effectiveMax);
@@ -333,11 +258,11 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       message.error("请选择股票池");
       return;
     }
-    if (runIds.length === 0) {
-      message.error("请至少选择一个已完成测试确认的因子生成批次");
+    if (detailsApi.loading || detailsApi.error || candidateRows.length === 0) {
+      message.error("请选择有正式因子的股票池");
       return;
     }
-    if (selectionMode === "manual" && selectedFactorIds.length === 0) {
+    if (selectionMode === "manual" && selectedLibraryIds.length === 0) {
       message.error("手动模式下请至少勾选一个因子");
       return;
     }
@@ -363,8 +288,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     }
     const payload: FactorCompositionRequest = {
       pool_id: poolId,
-      factor_run_ids: runIds,
-      factor_ids: selectionMode === "manual" ? selectedFactorIds : undefined,
+      library_factor_ids: selectionMode === "manual" ? selectedLibraryIds : undefined,
       selection_metric: "score",
       mutual_ic_threshold: mutualIc,
       z_clip: zClip,
@@ -467,6 +391,8 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       title: "表达式", dataIndex: "expression", ellipsis: true,
       render: (value: string) => <Text code>{value}</Text>,
     },
+    { title: "主类别", dataIndex: "category", width: 120, render: v => <Tag>{v || "待分类"}</Tag> },
+    { title: "选股偏好", dataIndex: "preference", width: 220, ellipsis: true },
     {
       title: "Score", dataIndex: "score", width: 86, align: "right", defaultSortOrder: "descend",
       sorter: (left, right) => asNumber(left.score) - asNumber(right.score),
@@ -489,7 +415,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       render: (_, record) => fmtPercent(record.segments?.test?.coverage ?? record.coverage, 1),
     },
     {
-      title: "运行", dataIndex: "run_label", width: 160, ellipsis: true,
+      title: "来源批次", dataIndex: "run_id", width: 160, ellipsis: true,
       render: (value: string, record) => <span title={record.run_id}>{value}</span>,
     },
   ];
@@ -664,8 +590,8 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
 
   const rowSelection: TableProps<CandidateRow>["rowSelection"] = selectionMode === "manual"
     ? {
-        selectedRowKeys: selectedFactorIds,
-        onChange: (keys) => setSelectedFactorIds(keys.map(String)),
+        selectedRowKeys: selectedLibraryIds,
+        onChange: (keys) => setSelectedFactorIds(keys.map(Number)),
         preserveSelectedRowKeys: true,
       }
     : undefined;
@@ -695,35 +621,14 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             />
             {resultsOnly && resultRunIds.length > 0 && <Space wrap>
               <Text strong>因子生成批次</Text>
-              {resultRunIds.map((id) => <Tag key={id}>{usableRuns.find((run) => run.run_id === id)?.run_name || id}</Tag>)}
+              {resultRunIds.map((id) => <Tag key={id}>{id}</Tag>)}
               <Button type="link" onClick={() => setResultRunIds([])}>查看全部批次</Button>
             </Space>}
             {resultsOnly ? <Select value={compositionId ?? undefined} onChange={loadComposition}
               loading={historyApi.loading} disabled={!poolId} options={historyOptions}
               placeholder="选择历史组合" style={{ minWidth: 330 }} /> : <>
-            <Text strong>因子生成批次</Text>
-            <Select
-              mode="multiple"
-              value={runIds}
-              onChange={(values) => setRunIds(values)}
-              loading={runsApi.loading}
-              showSearch optionFilterProp="label"
-              maxTagCount="responsive"
-              disabled={!poolId || runsApi.loading}
-              placeholder={usableRuns.length ? "选择已完成确认的批次（可多选）" : "该股票池暂无已确认批次"}
-              style={{ minWidth: 380 }}
-              options={usableRuns.map((run) => ({
-                value: run.run_id,
-                label: `${run.run_name || run.run_id} · ${run.confirmed_count ?? 0} 个合格因子${run.device ? ` · ${run.device}` : ""}`,
-              }))}
-            />
-            <Button
-              size="small" icon={<ReloadOutlined />}
-              loading={runsApi.loading || detailsApi.loading}
-              onClick={() => { runsApi.reload(); detailsApi.reload(); }}
-            >
-              刷新因子
-            </Button></>}
+              <Tag color="blue">正式因子库 · {candidateRows.length} 个因子</Tag>
+            </>}
           </Space>
           {!resultsOnly && <Space wrap>
             <Text strong>权重方法</Text>
@@ -754,20 +659,9 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             action={<Button size="small" type="primary" onClick={() => navigate("pools")}>去创建股票池</Button>}
           />
         )}
-        {runsApi.error && (
-          <Alert
-            type="warning" showIcon className="note-action"
-            message="因子生成批次加载失败" description={runsApi.error}
-            action={<Button size="small" onClick={runsApi.reload}>重试</Button>}
-          />
-        )}
-        {poolId && !runsApi.loading && usableRuns.length === 0 && (
-          <Alert
-            type="info" showIcon className="note-action"
-            message="该股票池没有可用于组合的因子生成批次"
-            description="只有完成测试集确认、且合格因子数大于 0、运行目录在本地存在的 factor run 才能参与组合。"
-            action={<Button size="small" onClick={() => navigate("factor_generation")}>去生成因子</Button>}
-          />
+        {poolId && !detailsApi.loading && !detailsApi.error && !candidateRows.length && (
+          <Alert type="info" showIcon className="note-action" message="该股票池暂无已入库因子"
+            action={<Button size="small" onClick={() => navigate("factor_library")}>打开因子库</Button>} />
         )}
 
         <Divider style={{ margin: "12px 0" }} />
@@ -817,7 +711,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             <Text type="secondary">实际提交 {effectiveSizes.length ? effectiveSizes.join(" / ") : "—"}</Text>
           </Space>
           <Space wrap>
-            <Button icon={<HistoryOutlined />} onClick={() => navigate("composition_results", undefined, poolId ? JSON.stringify([poolId, null, runIds]) : undefined)}>查看组合结果</Button>
+            <Button icon={<HistoryOutlined />} onClick={() => navigate("composition_results", undefined, poolId ? JSON.stringify([poolId, null]) : undefined)}>查看组合结果</Button>
 
           </Space>
         </Flex>
@@ -905,30 +799,30 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       </Card>
 
       {!resultsOnly && <Card
-        title={<Space><ToolOutlined />候选合格因子<Tag>{candidateRows.length}</Tag>
-          {selectionMode === "manual" && <Tag color="blue">已选 {selectedFactorIds.length}</Tag>}
+        title={<Space><ToolOutlined />正式库因子<Tag>{candidateRows.length}</Tag>
+          {selectionMode === "manual" && <Tag color="blue">已选 {selectedLibraryIds.length}</Tag>}
         </Space>}
         className="data-card"
         extra={<Space wrap>
           <Text type="secondary">
             {selectionMode === "auto"
-              ? `自动按 Score 取前 ${maxFactors} 个，再做 mutual IC 去重与容量控制`
+              ? `按 Score 排序，缺少 Score 的因子排在后面并按训练 IC 绝对值排序，再做 mutual IC 去重与容量控制，最多保留 ${maxFactors} 个`
               : "手动勾选会作为组合上限；仍会做 mutual IC 去重"}
           </Text>
           {selectionMode === "manual" && <>
             <Button
               size="small" disabled={candidateRows.length === 0}
-              onClick={() => setSelectedFactorIds(candidateRows.slice(0, maxFactors).map((row) => row.factor_id))}
+              onClick={() => setSelectedFactorIds(candidateRows.slice(0, maxFactors).map((row) => row.library_factor_id))}
             >
               选择前 {Math.min(maxFactors, candidateRows.length)} 个
             </Button>
-            <Button size="small" disabled={selectedFactorIds.length === 0} onClick={() => setSelectedFactorIds([])}>
+            <Button size="small" disabled={selectedLibraryIds.length === 0} onClick={() => setSelectedFactorIds([])}>
               清空
             </Button>
           </>}
           <Button
             size="small" icon={<ReloadOutlined />} loading={detailsApi.loading}
-            disabled={runIds.length === 0} onClick={detailsApi.reload}
+            disabled={!poolId} onClick={detailsApi.reload}
           >
             刷新
           </Button>
@@ -936,14 +830,14 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       >
         {detailsApi.error ? (
           <Alert
-            type="error" showIcon message="合格因子加载失败" description={detailsApi.error}
+            type="error" showIcon message="正式因子库加载失败" description={detailsApi.error}
             action={<Button size="small" onClick={detailsApi.reload}>重试</Button>}
           />
-        ) : runIds.length === 0 ? (
-          <Empty description="先选择股票池和已完成测试确认的因子生成批次" />
+        ) : !poolId ? (
+          <Empty description="请选择股票池" />
         ) : (
           <Table
-            rowKey="factor_id"
+            rowKey="library_factor_id"
             size="small"
             loading={detailsApi.loading}
             columns={candidateColumns}
@@ -951,7 +845,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             rowSelection={rowSelection}
             pagination={{ pageSize: 10, showSizeChanger: false }}
             scroll={{ x: 1050 }}
-            locale={{ emptyText: <Empty description="所选运行没有合格因子" /> }}
+            locale={{ emptyText: <Empty description="该股票池暂无已入库因子" /> }}
           />
         )}
       </Card>}
@@ -1093,38 +987,18 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                   </div>
                   <div>
                     <Typography.Paragraph strong style={{ marginBottom: 6 }}>当前市场状态下的因子适用性</Typography.Paragraph>
-                    {showLiquidityExample ? (
-                      <Space direction="vertical" size={8}>
-                        <div>
-                          <Text strong>因子类别</Text>
-                          <Table
-                            size="small"
-                            rowKey="factor"
-                            pagination={false}
-                            scroll={{ x: 640 }}
-                            style={{ marginTop: 6 }}
-                            dataSource={[
-                              { factor: "factor_0009_8960c5c86a", preference: "给成交额相对较低的股票更高分。" },
-                              { factor: "factor_0007_58fd825bf6", preference: "结合成交额、开盘价和 16 日均线。其他条件相同时，成交额越低，得分越高。" },
-                              { factor: "factor_0019_bf07975b12", preference: "按反向使用，偏向 47 日均线与成交量的乘积低于当日池内均值的股票。" },
-                            ]}
-                            columns={[
-                              { title: "因子", dataIndex: "factor", width: 230, render: (factor: string) => <Text code>{factor}</Text> },
-                              { title: "类别", key: "category", width: 88, render: () => <Tag color="gold">量价</Tag> },
-                              { title: "打分偏好", dataIndex: "preference" },
-                            ]}
-                          />
-                        </div>
-                        <Typography.Paragraph style={{ margin: 0 }}>
-                          <Text strong>预期组合偏好　</Text>
-                          根据表达式和实际使用方向，组合可能偏向池内成交相对不活跃的股票。三个因子都涉及成交特征，信号可能有所重叠。
-                        </Typography.Paragraph>
-                        <Typography.Paragraph style={{ margin: 0 }}>
-                          <Text strong>理论假设　</Text>
-                          在下行、常态波动的市场中，如果成交相对不活跃反映了较轻的抛售压力，组合偏好的股票可能比池内其他股票跌得少。
-                        </Typography.Paragraph>
-                      </Space>
-                    ) : <>
+                    <Table<CompositionFactorWeight> size="small" pagination={false}
+                      rowKey={row => row.library_factor_id ?? row.factor_id}
+                      dataSource={detail.weights} scroll={{ x: 650 }} columns={[
+                        { title: "因子", render: (_, row) => row.name || row.source_factor_id || row.factor_id },
+                        { title: "类别", dataIndex: "category", render: value => value || "未记录" },
+                        { title: "选股偏好", dataIndex: "preference", render: value => value || "未记录" },
+                        { title: "组合权重", dataIndex: "weight", render: value => fmtPercent(value) },
+                        { title: "来源批次", dataIndex: "source_run_id", ellipsis: true },
+                      ]}/>
+                    <Typography.Paragraph style={{ marginTop: 12 }}>
+                      <Text strong>理论假设　</Text>{marketHypothesis(screen?.market_state, detail.weights)}
+                    </Typography.Paragraph>
                     <Typography.Paragraph style={{ margin: "0 0 8px", lineHeight: 1.9 }}>
                       对当前 {detail.weights.length} 个因子，使用已保存的方向和标准化信号，检查历史相同方向、相同波动状态下的次日收益排序关联。
                       每日有效股票至少 20 只，最近最多取 120 个同类状态日；满 20 个有效样本日后才给出方向支持判断。
@@ -1142,7 +1016,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                       诊断样本来自本次研究面板，起点 {screen?.market_state?.sample_start ?? "—"}。
                       方向得到支持表示样本内平均 RankIC 为正，仍需结合样本量、成本和独立样本外检验评估可交易性。
                     </Typography.Paragraph>
-                    </>}
                   </div>
                   <div>
                     <Typography.Paragraph strong style={{ marginBottom: 6 }}>TopK 股票的产生过程</Typography.Paragraph>

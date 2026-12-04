@@ -155,7 +155,7 @@ def test_admission_statistics_use_pool_and_batch_before_status_and_pagination(mo
                 "category": category, "interpretation_status": interpretation,
                 "canonical_expression": f"rank({fid})", "expression": f"rank({fid})"}
 
-    a = row("amount", "run-a", "pool-a")
+    a = {**row("amount", "run-a", "pool-a"), "library_factor_id": 101, "effective_expression": "rank(amount)"}
     b = row("volume", "run-a", "pool-a")
     c = row("open", "run-b", "pool-b", category="待分类", interpretation="pending")
     d = row("close", "run-a", "pool-a")
@@ -174,7 +174,7 @@ def test_admission_statistics_use_pool_and_batch_before_status_and_pagination(mo
         [d for d in decisions if not pool or d["factor"]["pool_id"] == pool],
     ))
     monkeypatch.setattr(lib, "library", lambda pool_id, limit: {
-        "rows": [r for r in [a, b, c, d] if not pool_id or r["pool_id"] == pool_id],
+        "rows": [r for r in [row("amount", "run-a", "pool-a"), b, c, d] if not pool_id or r["pool_id"] == pool_id],
         "categories": [{"name": name} for name in classifier.CATEGORIES],
     })
 
@@ -184,6 +184,8 @@ def test_admission_statistics_use_pool_and_batch_before_status_and_pagination(mo
 
     catalog = lib.admission_library("", None, "成交活跃度", "", "official", 0, 1, "")
     assert catalog["total"] == 1
+    assert catalog["rows"][0]["library_factor_id"] == 101
+    assert catalog["rows"][0]["effective_expression"] == "rank(amount)"
     assert catalog["statistics"] == {
         "total": 2, "stock_pools": 2,
         "classified_categories": 1, "interpreted": 1,

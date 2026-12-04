@@ -17,7 +17,8 @@ def get_factor_runs(pool_id: Optional[str]=Query(None, description='按股票池
 
 @router.get('/api/factor-runs/{run_id}')
 def get_factor_run(run_id: str) -> Dict[str, Any]:
-    return factor_backtest_service.get_factor_run(run_id)
+    from services.factor_library import annotate_factor_run
+    return annotate_factor_run(factor_backtest_service.get_factor_run(run_id))
 
 @router.post('/api/factor-backtests', status_code=202)
 def create_factor_backtest(request: FactorBacktestRequest) -> Dict[str, Any]:

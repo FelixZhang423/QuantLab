@@ -138,11 +138,15 @@ function RealResultView({
   const sourceText = dataSourceLabel(detail.data_source);
   const isFactor = detail.result_type === "factor";
   const { metrics } = detail;
+  const fromLibrary = detail.library_factor_id != null;
+  const sourceRunId = detail.source_run_id ?? detail.factor_run_id;
+  const legacyRunId = fromLibrary ? null : detail.factor_run_id;
   const runApi = useApiData(
-    () => (detail.factor_run_id ? api.factorRun(detail.factor_run_id) : Promise.resolve(null)),
-    [detail.factor_run_id],
+    () => legacyRunId ? api.factorRun(legacyRunId) : Promise.resolve(null),
+    [legacyRunId],
   );
-  const algorithm = typeof runApi.data?.manifest?.algorithm === "string" ? String(runApi.data.manifest.algorithm) : "未记录";
+  const runAlgorithm = runApi.data?.manifest?.algorithm;
+  const algorithm = fromLibrary ? "正式因子库" : typeof runAlgorithm === "string" ? runAlgorithm : "未记录";
   return (
     <Space direction="vertical" size={16} className="page-stack">
       <Card className="result-hero">
@@ -153,7 +157,7 @@ function RealResultView({
               <Tag color="blue">{resultTypeLabel(detail.result_type)}</Tag>
               <Tag>{poolText}</Tag>
               {detail.backtest_id && <Tag color="purple">{isFactor ? "批次" : "任务"} {detail.backtest_id}</Tag>}
-              {detail.factor_run_id && <Tag>运行 {detail.factor_run_id}</Tag>}
+              {sourceRunId && <Tag>来源 {sourceRunId}</Tag>}
               {sourceText && <Tag color={isCompanySource(detail.data_source) ? "cyan" : "default"}>{sourceText}</Tag>}
               <Text type="secondary">{detail.created_at?.replace("T", " ") ?? ""}</Text>
             </Space>
@@ -286,16 +290,16 @@ function BatchResultView({ navigate, initialBatchId }: { navigate: (p: Page, id?
   useEffect(() => {
     let alive = true;
     const runs = runsApi.data?.runs ?? [];
-    if (!runs.length) {
+    if (runsApi.loading && !runs.length) {
       setEntries([]);
       setLoadingBatches(Boolean(runsApi.loading));
       return () => { alive = false; };
     }
     setLoadingBatches(true);
-    Promise.all(runs.map(async (run) => {
+    Promise.all(["_library", ...runs.map(run => run.run_id)].map(async (runId) => {
       try {
-        const data = await api.factorBacktests(run.run_id);
-        return (data.batches ?? []).map((batch) => ({ runId: run.run_id, batch }));
+        const data = await api.factorBacktests(runId);
+        return (data.batches ?? []).map((batch) => ({ runId, batch }));
       } catch {
         return [];
       }
@@ -315,14 +319,14 @@ function BatchResultView({ navigate, initialBatchId }: { navigate: (p: Page, id?
 
   const selected = entries.find((entry) => entry.batch.backtest_id === selectedBatchId) ?? entries[0] ?? null;
   const batchApi = useApiData(
-    () => (selected ? api.factorBacktest(selected.runId, selected.batch.backtest_id) : Promise.resolve(null)),
-    [selected?.runId, selected?.batch.backtest_id],
+    () => (selected ? api.factorBacktest(selected.runId, selected.batch.backtest_id, selected.batch.pool_id ?? undefined) : Promise.resolve(null)),
+    [selected?.runId, selected?.batch.backtest_id, selected?.batch.pool_id],
   );
   const runDetailApi = useApiData(
-    () => (selected ? api.factorRun(selected.runId) : Promise.resolve(null)),
+    () => (selected && selected.runId !== "_library" ? api.factorRun(selected.runId) : Promise.resolve(null)),
     [selected?.runId],
   );
-  const algorithm = typeof runDetailApi.data?.manifest?.algorithm === "string"
+  const algorithm = selected?.runId === "_library" ? "正式因子库" : typeof runDetailApi.data?.manifest?.algorithm === "string"
     ? String(runDetailApi.data.manifest.algorithm)
     : "未记录";
   const detail = selected && batchApi.data?.batch.backtest_id === selected.batch.backtest_id ? batchApi.data : null;
@@ -331,7 +335,7 @@ function BatchResultView({ navigate, initialBatchId }: { navigate: (p: Page, id?
   if (runsApi.loading || loadingBatches) {
     return <Card><Skeleton active paragraph={{ rows: 10 }} /></Card>;
   }
-  if (runsApi.error) {
+  if (runsApi.error && !entries.length) {
     return (
       <Card>
         <Result status="warning" title="因子运行加载失败" subTitle={runsApi.error}
@@ -359,7 +363,7 @@ function BatchResultView({ navigate, initialBatchId }: { navigate: (p: Page, id?
           onChange={(value) => setSelectedBatchId(value)}
           options={entries.map((entry) => ({
             value: entry.batch.backtest_id,
-            label: `${entry.batch.backtest_id} · ${entry.runId} · 成功 ${entry.batch.completed ?? "—"}/${entry.batch.selected_count ?? "—"}`,
+            label: `${entry.batch.backtest_id} · ${entry.runId === "_library" ? entry.batch.pool_id : entry.runId} · 成功 ${entry.batch.completed ?? "—"}/${entry.batch.selected_count ?? "—"}`,
           }))}
           style={{ minWidth: 380 }}
         />

@@ -51,6 +51,8 @@ export type SegmentMetrics = {
 };
 
 export type AcceptedFactor = {
+  category?: string;
+  preference?: string;
   factor_id: string;
   expression: string;
   canonical_expression: string | null;
@@ -75,9 +77,8 @@ export type FactorRunDetail = FactorRunSummary & {
 };
 
 export type FactorBacktestRequest = {
-  factor_run_id: string;
-  /** 省略 = 回测该运行的全部合格因子 */
-  factor_ids?: string[];
+  pool_id: string;
+  library_factor_ids?: number[];
   start_date?: string;
   end_date?: string;
   top_k?: number;
@@ -157,13 +158,13 @@ export const factorApi = {
     apiGet<FactorRunDetail>(`/api/factor-runs/${encodeURIComponent(runId)}`),
   createFactorBacktest: (payload: FactorBacktestRequest) =>
     apiPost<FactorBacktestResponse>("/api/factor-backtests", payload),
-  factorBacktests: (factorRunId: string) =>
+  factorBacktests: (factorRunId: string, poolId?: string) =>
     apiGet<{ total: number; batches: FactorBacktestBatch[] }>(
-      withQuery("/api/factor-backtests", { factor_run_id: factorRunId }),
+      withQuery("/api/factor-backtests", { factor_run_id: factorRunId, pool_id: poolId }),
     ),
-  factorBacktest: (factorRunId: string, backtestId: string) =>
+  factorBacktest: (factorRunId: string, backtestId: string, poolId?: string) =>
     apiGet<FactorBacktestBatchDetail>(
-      withQuery(`/api/factor-backtests/${encodeURIComponent(backtestId)}`, { factor_run_id: factorRunId }),
+      withQuery(`/api/factor-backtests/${encodeURIComponent(backtestId)}`, { factor_run_id: factorRunId, pool_id: poolId }),
     ),
 };
 
@@ -171,9 +172,10 @@ export function factorBacktestFileUrl(
   factorRunId: string,
   backtestId: string,
   fileName: string,
+  poolId?: string,
 ): string {
   return withQuery(
     `/api/factor-backtests/${encodeURIComponent(backtestId)}/files/${encodeURIComponent(fileName)}`,
-    { factor_run_id: factorRunId },
+    { factor_run_id: factorRunId, pool_id: poolId },
   );
 }

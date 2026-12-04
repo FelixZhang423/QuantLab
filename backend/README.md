@@ -17,8 +17,8 @@ python -m api
 python -m cli create-pool --config configs/pools/liquid_500.yaml
 python -m cli generate-factors --pool <pool_id> --config configs/factor_generation.yaml
 python -m cli confirm-factors --factor-run <run_id> --config configs/factor_generation.yaml
-python -m cli backtest-factors --pool <pool_id> --factor-run <run_id> --config configs/default.yaml
-python -m cli compose-factors --pool <pool_id> --factor-run <run_id> --config configs/default.yaml --weight-method equal
+python -m cli backtest-factors --pool <pool_id> --library-factor-id <库记录ID> --config configs/default.yaml
+python -m cli compose-factors --pool <pool_id> --library-factor-id <库记录ID> --config configs/default.yaml
 ```
 
 默认运行期根是仓库 `var/`，可用 `QL_VAR_ROOT` 覆盖。不可变快照在 `data_cache/snapshots/<snapshot_id>/`，包含 `panel.parquet`、`manifest.json`、`checksums.json`。相同请求复用快照，刷新建立新 ID；已发布面板不覆盖。任务和结果清单记录快照引用，派生 memmap 按快照版本隔离。

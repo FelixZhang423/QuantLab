@@ -37,6 +37,27 @@ class FactorBacktestTests(unittest.TestCase):
             self.assertEqual(metadata["effective_expression"], "-(close)")
             self.assertEqual(json.loads(accepted.read_text())["expression"], "$close")
 
+    def test_library_batch_uses_frozen_direction_and_trace_without_run_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pool, _, config = _prepare_factor_case(root)
+            row = {"library_factor_id": 9, "factor_id": "library_9", "source_run_id": "archived",
+                   "source_factor_id": "same-id", "pool_id": pool["pool_id"], "expression": "close",
+                   "canonical_expression": "close", "effective_expression": "-(close)",
+                   "direction": -1, "training_ic": -.1, "category": "价格反转", "preference": "低收盘价"}
+            result = backtest_accepted_factors(
+                snapshot_root=root / "snapshots", pools_root=root / "missing", factor_run_dir=None,
+                outputs_root=root / "outputs", expected_pool_id=pool["pool_id"], backtest_config=config,
+                pool_manifest=pool, pool_codes=pool["selected_codes"], library_factors=[row], backtest_id="batch_a",
+            )
+            self.assertEqual(result["completed"], 1)
+            output = Path(result["output_dir"]) / "library_9"
+            trades = pd.read_csv(output / "trades.csv", dtype={"code": str})
+            self.assertEqual(trades[trades.side == "buy"].iloc[0].code, "000002")
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual((manifest["source_run_id"], manifest["source_factor_id"]), ("archived", "same-id"))
+            self.assertEqual((manifest["direction"], manifest["category"]), (-1, "价格反转"))
+
     def test_candidates_and_old_accepted_cannot_bypass_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

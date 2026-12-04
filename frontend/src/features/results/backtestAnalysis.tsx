@@ -11,7 +11,6 @@ import {
   type FactorBacktestRow,
   type ResultDetail,
 } from "../../api/client";
-import { CATEGORY_META, FACTOR_CATEGORIES, classifyFactor, type FactorCategoryKey } from "../../shared/domain/factorCategories";
 
 const { Text } = Typography;
 
@@ -35,7 +34,7 @@ export type BacktestVerdict = "usable" | "watch" | "unusable";
 type FactorVerdict = {
   factor_id: string;
   expression: string;
-  category: FactorCategoryKey;
+  category: string;
   annual: number | null;
   sharpe: number | null;
   drawdown: number | null;
@@ -97,7 +96,7 @@ export function judgeBacktestRow(row: FactorBacktestRow): FactorVerdict {
   return {
     factor_id: String(row.factor_id ?? "—"),
     expression,
-    category: classifyFactor(expression),
+    category: typeof row.category === "string" && row.category ? row.category : "未记录",
     annual,
     sharpe,
     drawdown,
@@ -209,7 +208,7 @@ function singleNarrative(detail: ResultDetail, verdict: FactorVerdict): string[]
   const totalCost = metricNumber(detail.summary.total_cost);
   const trades = metricNumber(detail.summary.number_of_trades);
   const holding = metricNumber(detail.summary.average_holding_count);
-  const category = classifyFactor(detail.canonical_expression ?? "");
+  const category = detail.category;
   const paragraphs: string[] = [];
 
   let first = "";
@@ -248,9 +247,9 @@ function singleNarrative(detail: ResultDetail, verdict: FactorVerdict): string[]
   if (trades != null && holding != null) {
     second += `${trades.toFixed(0)} 次交易、平均持仓 ${holding.toFixed(0)} 只，属于${turnover != null && turnover > 0.03 ? "较高" : "中等"}频率的 TopK 组合。`;
   }
-  if (category === "volume_price") second += "作为量价类因子，换手和成本是主要约束，需要确认策略容量。";
-  else if (category === "trend") second += "趋势类因子在震荡市容易失效，需要关注市场状态切换。";
-  else if (category === "cross_section") second += "横截面类因子依赖股票间的相对排序，需要关注风格暴露。";
+  if (category === "量价关系" || category === "成交活跃度") second += "作为量价类因子，换手和成本是主要约束，需要确认策略容量。";
+  else if (category === "趋势与动量") second += "趋势类因子在震荡市容易失效，需要关注市场状态切换。";
+  else if (category === "横截面") second += "横截面类因子依赖股票间的相对排序，需要关注风格暴露。";
   paragraphs.push(second);
 
   if (verdict.verdict === "usable") {
@@ -312,11 +311,9 @@ export function buildBacktestAnalysis(
   const factors = rows
     .map(judgeBacktestRow)
     .sort((a, b) => VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict] || (b.sharpe ?? -Infinity) - (a.sharpe ?? -Infinity));
-  const categoryMap = new Map<FactorCategoryKey, number>();
+  const categoryMap = new Map<string, number>();
   for (const factor of factors) categoryMap.set(factor.category, (categoryMap.get(factor.category) ?? 0) + 1);
-  const categoryCounts = FACTOR_CATEGORIES
-    .filter((item) => categoryMap.get(item.key))
-    .map((item) => ({ label: item.label, count: categoryMap.get(item.key) as number }));
+  const categoryCounts = [...categoryMap].map(([label, count]) => ({ label, count }));
   const usable = factors.filter((factor) => factor.verdict === "usable").length;
   const watch = factors.filter((factor) => factor.verdict === "watch").length;
   const unusable = factors.filter((factor) => factor.verdict === "unusable").length;
@@ -373,10 +370,7 @@ const analysisColumns: TableColumnsType<FactorVerdict> = [
     title: "类别",
     dataIndex: "category",
     width: 100,
-    render: (key: FactorCategoryKey) => {
-      const meta = CATEGORY_META[key];
-      return <Tag color={meta.color}>{meta.label}</Tag>;
-    },
+    render: (value: string) => <Tag>{value}</Tag>,
   },
   { title: "年化", dataIndex: "annual", width: 90, align: "right", render: (v: number | null) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`) },
   { title: "夏普比率", dataIndex: "sharpe", width: 90, align: "right", render: (v: number | null) => (v == null ? "—" : v.toFixed(2)) },
@@ -518,8 +512,8 @@ export function BacktestBatchPanel({
         {!!batch.failed && <Tag color="error">异常 {batch.failed}</Tag>}
       </Space>
       <Space wrap size={8}>
-        <Button size="small" icon={<CloudDownloadOutlined />} disabled={!batch.completed} onClick={() => { window.location.href = factorBacktestFileUrl(runId, batch.backtest_id, "factor_backtest_summary.csv"); }}>下载汇总</Button>
-        <Button size="small" icon={<CloudDownloadOutlined />} disabled={!batch.failed} onClick={() => { window.location.href = factorBacktestFileUrl(runId, batch.backtest_id, "factor_backtest_failures.csv"); }}>下载异常明细</Button>
+        <Button size="small" icon={<CloudDownloadOutlined />} disabled={!batch.completed} onClick={() => { window.location.href = factorBacktestFileUrl(runId, batch.backtest_id, "factor_backtest_summary.csv", batch.pool_id ?? undefined); }}>下载汇总</Button>
+        <Button size="small" icon={<CloudDownloadOutlined />} disabled={!batch.failed} onClick={() => { window.location.href = factorBacktestFileUrl(runId, batch.backtest_id, "factor_backtest_failures.csv", batch.pool_id ?? undefined); }}>下载异常明细</Button>
       </Space>
       <Table
         rowKey={(row) => String(row.factor_id ?? row.run_key ?? row.expression)}
@@ -563,10 +557,11 @@ export function SingleResultAnalysisCard({ detail, algorithm }: { detail: Result
   }, [detail.run_key, tick]);
 
   const expression = detail.canonical_expression ?? "";
-  const category = CATEGORY_META[classifyFactor(expression)];
+  const category = detail.category ?? "未记录";
   const verdict = judgeBacktestRow({
-    factor_id: detail.run_name,
+    factor_id: detail.source_factor_id ?? detail.run_name,
     expression,
+    category,
     backtest_annual_return: detail.summary.annual_return,
     backtest_sharpe: detail.summary.sharpe,
     backtest_max_drawdown: detail.summary.max_drawdown,
@@ -595,7 +590,9 @@ export function SingleResultAnalysisCard({ detail, algorithm }: { detail: Result
             { key: "algorithm", label: "生成算法", children: algorithm },
             { key: "period", label: "回测区间", children: `${start} ~ ${end}` },
             { key: "topk", label: "TopK", children: topK != null ? String(topK) : "—" },
-            { key: "category", label: "因子类别", children: <Tag color={category.color}>{category.label}</Tag> },
+            { key: "category", label: "因子类别", children: <Tag>{category}</Tag> },
+            { key: "preference", label: "选股偏好", children: detail.preference ?? "未记录" },
+            ...(detail.source_run_id ? [{ key: "source", label: "来源批次", children: detail.source_run_id }] : []),
             { key: "expression", label: "表达式", children: <Text code>{expression || "—"}</Text> },
           ]} />
           <ExpertNarrative paragraphs={singleNarrative(detail, verdict)} suggestion={suggestion}

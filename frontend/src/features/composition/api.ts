@@ -4,9 +4,9 @@ export type FactorCompositionRequest = {
   snapshot_id?: string;
   as_of?: string;
   pool_id: string;
-  factor_run_ids: string[];
+  library_factor_ids?: number[];
   /** 省略 = 自动按 selection_metric 取前 max_factors 个；显式列表 = 只组合这些因子 */
-  factor_ids?: string[];
+
   selection_metric?: string;
   min_score?: number;
   min_ic?: number;
@@ -122,6 +122,12 @@ export type CompositionManifest = {
 };
 
 export type CompositionFactorWeight = {
+  library_factor_id?: number;
+  source_run_id?: string;
+  source_factor_id?: string;
+  category?: string;
+  preference?: string;
+  name?: string;
   factor_id: string;
   expression: string | null;
   preprocessed_expression: string | null;

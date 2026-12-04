@@ -618,6 +618,34 @@ class FactorCompositionTests(unittest.TestCase):
         self.assertIn("optimizing_weights", [event.get("stage") for event in events])
         np.testing.assert_allclose([item.weight for item in selected.components], [0.5, 0.5])
 
+    def test_library_composition_uses_frozen_signal_without_source_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "daily.parquet"
+            _toy_panel().to_parquet(source, index=False)
+            write_company_fixture(source, root / "snapshots", fields=["ma5"], chunksize=16, overwrite=True)
+            pool = fixture_pool(root / "snapshots", root / "pools", name="toy",
+                                selection_start="2024-01-01", selection_end="2024-01-08",
+                                top_n=4, min_coverage=1.0)
+            row = {"factor_id": "library_10", "pool_id": pool["pool_id"], "library_factor_id": 10,
+                   "expression": "close", "effective_expression": "-(close)", "score": 1,
+                   "source_factor_id": "same-id", "source_run_id": "archived", "direction": -1,
+                   "category": "价格反转", "preference": "低收盘价"}
+            result = compose_factors(
+                snapshot_root=root / "snapshots", pools_root=root / "missing", pool_id=pool["pool_id"],
+                pool_manifest=pool, pool_codes=pool["selected_codes"], factor_run_dirs=[],
+                library_factors=[row], outputs_root=root / "outputs",
+                backtest_config={"start_date": "2024-01-01", "end_date": "2024-01-08", "top_k": 2},
+                sweep_sizes=[1], max_factors=1, target_horizon=1,
+            )
+            weight_file, = (root / "outputs").rglob("factor_weights.json")
+            item, = json.loads(weight_file.read_text(encoding="utf-8"))
+            self.assertEqual(result["completed_sizes"], [1])
+            self.assertEqual((item["library_factor_id"], item["source_run_id"], item["source_factor_id"]),
+                             (10, "archived", "same-id"))
+            self.assertEqual((item["direction"], item["effective_expression"], item["category"]),
+                             (-1, "-(close)", "价格反转"))
+
     def test_compose_factors_saves_each_sweep_size_as_unified_composite_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

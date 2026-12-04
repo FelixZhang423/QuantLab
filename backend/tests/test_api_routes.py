@@ -616,6 +616,20 @@ def _factor_case(master, tmp_path, monkeypatch, expressions=("$close",), signatu
         pool_dir / "manifest.json",
         {"pool_id": pool_id, "name": pool_id, "data_source": "clickhouse", "source_signature": signature},
     )
+    (pool_dir / "codes.txt").write_text("000001\n000002\n", encoding="utf-8")
+    from contextlib import nullcontext
+    from repositories import factor_admission_store, factor_library_store
+
+    def read_official(_, pool):
+        return [{"library_factor_id": index, "pool_id": pool_id, "run_id": f"archived-{index}",
+                 "factor_id": factor_id(index, expr), "expression": expr,
+                 "canonical_expression": expr.lstrip("$"), "effective_expression": expr.lstrip("$"),
+                 "interpretation_expression": expr.lstrip("$"), "direction": 1, "training_ic": .01}
+                for index, expr in enumerate(expressions, 1) if pool == pool_id]
+
+    monkeypatch.setattr(factor_admission_store, "connection", lambda: nullcontext(None))
+    monkeypatch.setattr(factor_admission_store, "read_official", read_official)
+    monkeypatch.setattr(factor_library_store, "load_annotations", lambda _: {})
     factor_root = tmp_path / "factor_runs"
     run_dir = factor_root / "run_a"
     _write_json(
@@ -834,8 +848,8 @@ def test_create_factor_backtest_builds_payload_and_spawns_job(master, tmp_path, 
 
     response = factor_backtest_service.create_factor_backtest(
         FactorBacktestRequest(
-            factor_run_id="run_a",
-            factor_ids=[selected],
+            pool_id="pool_a",
+            library_factor_ids=[2],
             start_date="2022-01-01",
             end_date="2025-12-31",
             top_k=20,
@@ -851,9 +865,10 @@ def test_create_factor_backtest_builds_payload_and_spawns_job(master, tmp_path, 
     payload = captured["payload"]
     assert captured["operation"] == "backtest_factors"
     assert captured["spawned"].name == "job_42"
-    assert payload["factor_run_dir"].endswith("run_a")
+    assert payload["factor_run_dir"] is None
     assert payload["expected_pool_id"] == "pool_a"
-    assert payload["factor_ids"] == [selected]
+    assert payload["library_factors"][0]["source_factor_id"] == selected
+    assert payload["library_factors"][0]["source_run_id"] == "archived-2"
     assert "backtest_id" not in payload  # 由 platform_jobs 用 job_id 注入
     assert payload["backtest_config"] == {
         "start_date": "2022-01-01",
@@ -874,10 +889,10 @@ def test_create_factor_backtest_builds_payload_and_spawns_job(master, tmp_path, 
     assert response["backtest_id"] == "job_42"
     assert response["status"] == "queued"
     assert response["operation"] == "backtest_factors"
-    assert response["accepted_total"] == 2
+    assert response["accepted_total"] == 1
     assert response["selected_total"] == 1
     assert response["warnings"] == []
-    assert response["request_summary"]["factor_ids"] == [selected]
+    assert response["request_summary"]["library_factor_ids"] == [2]
     assert response["request_summary"]["top_k"] == 20
 
 
@@ -893,12 +908,12 @@ def test_create_factor_backtest_defaults_to_all_accepted(master, tmp_path, monke
     _patch_job_deps(monkeypatch, "spawn_platform_job", lambda job_dir: None)
 
     response = factor_backtest_service.create_factor_backtest(
-        FactorBacktestRequest(factor_run_id="run_a", start_date="2021-06-18", end_date="2021-06-18")
+        FactorBacktestRequest(pool_id="pool_a", start_date="2021-06-18", end_date="2021-06-18")
     )
 
-    assert "factor_ids" not in captured["payload"]
+    assert [row["library_factor_id"] for row in captured["payload"]["library_factors"]] == [1, 2]
     assert response["selected_total"] == 2
-    assert response["request_summary"]["factor_ids"] is None
+    assert response["request_summary"]["library_factor_ids"] == [1, 2]
 
 
 def test_create_factor_backtest_rejects_invalid_parameters(master, tmp_path, monkeypatch):
@@ -906,7 +921,7 @@ def test_create_factor_backtest_rejects_invalid_parameters(master, tmp_path, mon
 
     def expect(message, **kwargs):
         with pytest.raises(DomainError) as excinfo:
-            factor_backtest_service.create_factor_backtest(FactorBacktestRequest(factor_run_id="run_a", **kwargs))
+            factor_backtest_service.create_factor_backtest(FactorBacktestRequest(pool_id="pool_a", **kwargs))
         assert excinfo.value.status_code == 422
         assert message in excinfo.value.detail
 
@@ -918,8 +933,8 @@ def test_create_factor_backtest_rejects_invalid_parameters(master, tmp_path, mon
     expect("YYYY-MM-DD", start_date="2024/01/01")
     expect("start_date 不能晚于 end_date", start_date="2025-01-01", end_date="2024-01-01")
     expect("没有交集", start_date="2030-01-01", end_date="2030-12-31")
-    expect("请至少选择一个因子", factor_ids=[])
-    expect("不在该运行中", factor_ids=["factor_9999_missing"])
+    expect("必须全部已入库", library_factor_ids=[])
+    expect("必须全部已入库", library_factor_ids=[999])
 
 
 def test_create_factor_backtest_rejects_data_or_signature_mismatch(master, tmp_path, monkeypatch):
@@ -928,37 +943,22 @@ def test_create_factor_backtest_rejects_data_or_signature_mismatch(master, tmp_p
 
     _write_json(pool_manifest, {"pool_id": pool_id, "data_source": "clickhouse", "source_signature": "old"})
     with pytest.raises(DomainError) as excinfo:
-        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(factor_run_id="run_a"))
+        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(pool_id="pool_a"))
     assert excinfo.value.status_code == 422
     assert "股票池" in excinfo.value.detail
 
-    _write_json(pool_manifest, {"pool_id": pool_id, "data_source": "clickhouse", "source_signature": "sig"})
-    _write_json(
-        run_dir / "factor_run.json",
-        {"pool_id": pool_id, "data_source": "clickhouse", "source_signature": "old"},
-    )
-    with pytest.raises(DomainError) as excinfo:
+    with pytest.raises(DomainError, match="正式因子库"):
         factor_backtest_service.create_factor_backtest(FactorBacktestRequest(factor_run_id="run_a"))
-    assert excinfo.value.status_code == 422
-    assert "因子运行" in excinfo.value.detail
-
-    _write_json(run_dir / "confirmation_manifest.json", {"status": "finished"})
-    (run_dir / "confirmed_factors.jsonl").write_text("", encoding="utf-8")
-    _seal_confirmed(run_dir)
-    _write_json(run_dir / "factor_run.json", {"pool_id": pool_id, "data_source": "clickhouse", "source_signature": "sig"})
-    with pytest.raises(DomainError) as excinfo:
-        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(factor_run_id="run_a"))
-    assert excinfo.value.status_code == 422
-    assert "没有合格因子" in excinfo.value.detail
 
 
 def test_create_factor_backtest_uses_company_source(master, tmp_path, monkeypatch):
-    """公司库因子运行：不读本地主缓存，默认区间用运行面板的实际起止日期。"""
+    """公司库因子运行：不读本地主缓存，默认区间来自股票池，与生成时样本区间独立。"""
     pool_id, run_dir, _ = _factor_case(master, tmp_path, monkeypatch, expressions=("$close",))
     signature = company_source.source_signature()
     _write_json(
         tmp_path / "pools" / pool_id / "manifest.json",
-        {"pool_id": pool_id, "data_source": "clickhouse", "source_signature": signature},
+        {"pool_id": pool_id, "data_source": "clickhouse", "source_signature": signature,
+         "selection_start": "2024-02-01", "selection_end": "2024-11-29"},
     )
     runtime_manifest = run_dir / "runtime_manifest.json"
     _write_json(
@@ -995,7 +995,7 @@ def test_create_factor_backtest_uses_company_source(master, tmp_path, monkeypatc
     _patch_job_deps(monkeypatch, "spawn_platform_job", lambda job_dir: None)
 
     response = factor_backtest_service.create_factor_backtest(
-        FactorBacktestRequest(factor_run_id="run_a")
+        FactorBacktestRequest(pool_id="pool_a")
     )
 
     payload = captured["payload"]
@@ -1023,7 +1023,7 @@ def test_create_factor_backtest_rejects_company_signature_mismatch(master, tmp_p
     )
 
     with pytest.raises(DomainError) as excinfo:
-        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(factor_run_id="run_a"))
+        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(pool_id="pool_a"))
     assert excinfo.value.status_code == 422
     assert "数据源签名" in excinfo.value.detail
 
@@ -1033,7 +1033,7 @@ def test_create_factor_backtest_rejects_local_pool(master, tmp_path, monkeypatch
     _write_json(common.POOLS_ROOT / "pool_a" / "manifest.json", {"pool_id": "pool_a", "data_source": "local"})
 
     with pytest.raises(DomainError) as excinfo:
-        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(factor_run_id="run_a"))
+        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(pool_id="pool_a"))
     assert excinfo.value.status_code == 422
     assert "ClickHouse" in excinfo.value.detail
 
@@ -1050,7 +1050,7 @@ def test_create_factor_backtest_marks_job_failed_when_spawn_fails(master, tmp_pa
     _patch_job_deps(monkeypatch, "spawn_platform_job", boom)
 
     with pytest.raises(DomainError) as excinfo:
-        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(factor_run_id="run_a"))
+        factor_backtest_service.create_factor_backtest(FactorBacktestRequest(pool_id="pool_a"))
     assert excinfo.value.status_code == 500
     assert "启动失败" in excinfo.value.detail
     status = json.loads((common.JOBS_ROOT / "job_123" / "status.json").read_text(encoding="utf-8"))
@@ -1109,6 +1109,16 @@ def _write_batch_result(results_root: Path, pool_id="pool_a", run_id="run_a", ba
     (batch_dir / fid / "daily_report.csv").write_text("date,account\n", encoding="utf-8")
     return batch_dir, prefix, fid
 
+
+
+def test_library_batch_history_uses_pool_not_generation_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "RESULTS_ROOT", tmp_path)
+    monkeypatch.setattr(common, "FACTOR_RUNS_ROOT", tmp_path / "missing")
+    _write_batch_result(tmp_path, pool_id="pool_a", run_id="_library", batch_id="batch_001")
+    assert factor_backtest_service.get_factor_backtests("_library")["total"] == 1
+    detail = factor_backtest_service.get_factor_backtest("batch_001", "_library", "pool_a")
+    assert detail["batch"]["pool_id"] == "pool_a"
+    assert detail["rows"][0]["run_key"].startswith("factor/pool_a/_library/batch_001/")
 
 def test_factor_backtests_list_detail_and_download(master, tmp_path, monkeypatch):
     _factor_case(master, tmp_path, monkeypatch)
@@ -2095,7 +2105,7 @@ def test_manual_backtest_matches_batch_parameters(master, tmp_path, monkeypatch,
     manual_backtest_service.create_manual_backtest(ManualBacktestRequest(
         pool_id="pool_company", expression="close", run_name="fees", rebalance_freq=frequency))
     config = captured["backtest_config"]
-    defaults = FactorBacktestRequest(factor_run_id="run_a", rebalance_freq=frequency)
+    defaults = FactorBacktestRequest(pool_id="pool_a", rebalance_freq=frequency)
     for key in ("top_k", "initial_cash", "commission", "transfer_fee", "stamp_duty",
                 "slippage", "min_cost", "max_weight_per_stock", "rebalance_freq"):
         assert config[key] == getattr(defaults, key)
@@ -2112,7 +2122,7 @@ def test_factor_backtest_passes_frequency_and_component_fees(master, tmp_path, m
     _patch_job_deps(monkeypatch, "create_platform_job", create)
     _patch_job_deps(monkeypatch, "spawn_platform_job", lambda _: None)
     response = factor_backtest_service.create_factor_backtest(
-        FactorBacktestRequest(factor_run_id="run_a", rebalance_freq=frequency))
+        FactorBacktestRequest(pool_id="pool_a", rebalance_freq=frequency))
     config = captured["backtest_config"]
     assert config["rebalance_freq"] == frequency
     assert config["commission"] == 0.0003

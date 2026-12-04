@@ -99,6 +99,9 @@ def library(pool_id=None, run_id=None, category=None, q="", scope="confirmed", o
                              "created_at":m.get("created_at"), "local_available":m["local_available"], **info,
                              "direction":direction, "confirmed":is_confirmed,
                              "confirmation_status":"confirmed" if is_confirmed else "rejected" if decision.get("confirmed") is False else "pending",
+                             "segments": segments, "score": record.get("score"),
+                             "ic": record.get("ic"), "rank_ic": record.get("rank_ic"),
+                             "icir": record.get("icir"), "coverage": record.get("coverage"),
                              "validation_ic":(segments.get("valid") or {}).get("ic"),
                              "test_ic":test.get("ic")})
     return common._sanitize({"rows":rows[offset:offset+limit], "total":len(rows), "runs":runs, "warnings":warnings,
@@ -120,7 +123,21 @@ def admission_library(pool_id, run_id, category, q, scope, offset, limit, status
     source = library(pool_id=pool_id, limit=10**9)
     saved = {key(d["factor"]): {k: v for k, v in d.items() if k != "factor"} for d in decisions}
     current = {key(r): r for r in source["rows"]}
-    official = [current.get(key(r), {**r, "local_available": False}) for r in official]
+    try:
+        annotations = store.load_annotations(common.VAR_ROOT)
+    except Exception:
+        logging.getLogger(__name__).warning("正式因子分类读取失败", exc_info=True)
+        annotations = {}
+    official_rows = []
+    for row in official:
+        original = current.get(key(row), {})
+        entry = {**original, **row, "local_available": original.get("local_available", False)}
+        expression = row.get("interpretation_expression")
+        direction = row.get("direction")
+        if expression and direction in (-1, 1):
+            entry = _with_interpretation(entry, annotations, (expression, direction))
+        official_rows.append(entry)
+    official = official_rows
     counts = defaultdict(set)
     for row in official:
         counts[row["category"]].add(row["canonical_expression"])
@@ -168,3 +185,63 @@ def start_admission(payload):
         update_job_status(job, "failed", "因子入库任务启动失败")
         raise
     return {"job_id": job.name, "status": "queued"}
+
+
+def official_task_factors(pool_id, library_factor_ids=None, *, factor_refs=None):
+    """Freeze records read from the official pool for a new task."""
+    from errors import make_error
+    from repositories import factor_admission_store
+
+    if library_factor_ids is not None and factor_refs is not None:
+        raise make_error(status_code=422, detail="library_factor_ids 和 factor_refs 只能选择一种")
+    try:
+        with factor_admission_store.connection() as cur:
+            records = [row for row in factor_admission_store.read_official(cur, pool_id) if row["pool_id"] == pool_id]
+    except Exception:
+        logging.getLogger(__name__).exception("正式因子库读取失败")
+        raise make_error(status_code=503, detail="正式因子库暂不可用") from None
+    requested = set(library_factor_ids) if library_factor_ids is not None else None
+    if factor_refs is not None:
+        by_source = {(row["run_id"], row["factor_id"]): row["library_factor_id"] for row in records}
+        sources = {(ref.run_id, ref.factor_id) for ref in factor_refs}
+        if not sources or sources - by_source.keys():
+            raise make_error(status_code=422, detail="所选来源因子必须全部已入库并属于当前股票池")
+        requested = {by_source[source] for source in sources}
+    available = {row["library_factor_id"] for row in records}
+    if requested is not None and (not requested or requested - available):
+        raise make_error(status_code=422, detail="所选因子必须全部已入库并属于当前股票池")
+    if not available:
+        raise make_error(status_code=422, detail="当前股票池暂无已入库因子")
+    annotations = store.load_annotations(common.VAR_ROOT)
+    result = []
+    for row in records:
+        identity = row["library_factor_id"]
+        if requested is not None and identity not in requested:
+            continue
+        if not row.get("effective_expression") or row.get("direction") not in (-1, 1):
+            raise make_error(status_code=422, detail=f"正式因子 {identity} 缺少有效表达式或方向")
+        row = _with_interpretation(dict(row), annotations,
+                                   (row["interpretation_expression"], row["direction"]))
+        result.append({**row, "source_run_id": row["run_id"], "source_factor_id": row["factor_id"],
+                       "factor_id": f"library_{identity}", "ic": row.get("ic", row.get("training_ic"))})
+    return result
+
+
+def annotate_factor_run(run):
+    try:
+        annotations = store.load_annotations(common.VAR_ROOT)
+    except Exception:
+        logging.getLogger(__name__).warning("运行因子分类读取失败", exc_info=True)
+        annotations = {}
+    for field in ("candidate_factors", "confirmed_factors", "accepted_factors", "historical_factors"):
+        enriched = []
+        for row in run.get(field) or []:
+            parsed = classify(row)
+            previous = (run.get("factor_classifications") or {}).get(row.get("factor_id")) or {}
+            parsed.update({name: previous[name] for name in ("category", "preference", "source") if previous.get(name)})
+            direction = parsed["direction"] if parsed["training_ic"] not in (None, 0) else 0
+            resolved = _with_interpretation(parsed, annotations, (parsed["interpretation_expression"], direction))
+            enriched.append({**row, **{name: resolved[name] for name in ("category", "preference", "source")}})
+        if field in run:
+            run[field] = enriched
+    return run

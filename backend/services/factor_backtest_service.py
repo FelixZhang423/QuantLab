@@ -292,16 +292,18 @@ def _accepted_factor_rows(run_dir: Path, file_name: str = "confirmed_factors.jso
     return rows
 
 def _factor_batch_dir(factor_run_id: str, backtest_id: str, pool_id: Optional[str] = None) -> Path:
-    run_dir = _factor_run_dir(factor_run_id)
-    run_manifest = _manifest_or_404(run_dir, "factor_run.json", "factor run")
-    run_pool_id = str(run_manifest.get("pool_id") or "").strip()
-    if not run_pool_id:
-        raise make_error(status_code=422, detail="该因子运行缺少 pool_id，无法定位回测结果")
-    if pool_id and pool_id != run_pool_id:
-        raise make_error(
-            status_code=422,
-            detail=f"factor run 的 pool_id {run_pool_id!r} 与请求的 pool_id {pool_id!r} 不一致",
-        )
+    if factor_run_id == "_library":
+        if not pool_id:
+            raise make_error(status_code=422, detail="请指定批次所属股票池")
+        run_pool_id = pool_id
+    else:
+        run_dir = _factor_run_dir(factor_run_id)
+        run_manifest = _manifest_or_404(run_dir, "factor_run.json", "factor run")
+        run_pool_id = str(run_manifest.get("pool_id") or "").strip()
+        if not run_pool_id:
+            raise make_error(status_code=422, detail="该因子运行缺少 pool_id")
+        if pool_id and pool_id != run_pool_id:
+            raise make_error(status_code=422, detail="factor run 与 pool_id 不匹配")
     pool_dir = _safe_child(common.RESULTS_ROOT / "factor", run_pool_id)
     run_result_dir = _safe_child(pool_dir, factor_run_id)
     batch_dir = _safe_child(run_result_dir, backtest_id)
@@ -349,20 +351,6 @@ def _csv_records(path: Path) -> List[Dict[str, Any]]:
         return []
     except Exception as exc:  # noqa: BLE001 - 损坏的 CSV 直接带出原因
         raise make_error(status_code=500, detail=f"读取 {path.name} 失败：{exc}") from None
-
-def _factor_run_panel_bounds(run_manifest: Dict[str, Any]) -> tuple[Optional[date], Optional[date]]:
-    """因子运行实际用到的面板日期区间（优先于全库区间，避免默认回测跑到 1990 年）。"""
-    path = str(run_manifest.get("runtime_manifest") or "").strip()
-    if not path:
-        return None, None
-    try:
-        runtime = _read_json(Path(path))
-    except (OSError, json.JSONDecodeError):
-        return None, None
-    panel = runtime.get("panel") if isinstance(runtime, dict) else None
-    if not isinstance(panel, dict):
-        return None, None
-    return _cache_ymd(panel.get("date_min")), _cache_ymd(panel.get("date_max"))
 
 def _accepted_factor_rows_from_db(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
@@ -494,7 +482,7 @@ def get_factor_run(run_id: str) -> Dict[str, Any]:
     )
 
 def create_factor_backtest(request: FactorBacktestRequest) -> Dict[str, Any]:
-    """把某个因子运行的全部/选定合格因子提交为后台批量回测任务。"""
+    """提交股票池的正式因子库批量回测。"""
     if request.top_k < 1 or request.top_k > 1000:
         raise make_error(status_code=422, detail="top_k 必须在 1 到 1000 之间")
     if not math.isfinite(request.initial_cash) or request.initial_cash <= 0:
@@ -516,68 +504,31 @@ def create_factor_backtest(request: FactorBacktestRequest) -> Dict[str, Any]:
     if not 0.0 < request.max_weight_per_stock <= 1.0:
         raise make_error(status_code=422, detail="max_weight_per_stock 必须在 0 到 1 之间")
 
-    run_dir = _factor_run_dir(request.factor_run_id)
-    run_manifest = _manifest_or_404(run_dir, "factor_run.json", "factor run")
-    pool_id = str(run_manifest.get("pool_id") or "").strip()
-    if not pool_id:
-        raise make_error(status_code=422, detail="该因子运行缺少 pool_id，无法回测")
-    pool_dir = _safe_child(common.POOLS_ROOT, pool_id)
-    pool_manifest = _manifest_or_404(pool_dir, "manifest.json", "pool")
+    from services.factor_library import official_task_factors
+    from services.generation_service import _generation_pool_source
+
+    pool_id = request.pool_id
+    if not pool_id or request.factor_run_id or request.factor_ids is not None:
+        raise make_error(status_code=422, detail="批量回测请指定股票池和正式因子库记录")
+    factors = official_task_factors(pool_id, request.library_factor_ids, factor_refs=request.factor_refs)
+    pool_manifest, pool_codes, _ = _generation_pool_source(pool_id)
+    effective_snapshot_id = request.snapshot_id
     try:
         source = company_source.resolve_data_source(None, pool_manifest)
-        company_source.resolve_data_source(None, run_manifest)
-    except ValueError as exc:
-        raise make_error(status_code=422, detail=str(exc)) from None
-    effective_snapshot_id = request.snapshot_id or run_manifest.get("snapshot_id")
-    try:
         source_meta = (snapshot_manifest(effective_snapshot_id, snapshot_root=common.SNAPSHOT_ROOT)
                        if effective_snapshot_id else company_source.meta())
     except live_db.LiveDBError as exc:
         from common import _live_error
         raise _live_error(exc) from None
     except (ValueError, OSError) as exc:
-        raise make_error(status_code=422, detail=f"快照不可用：{exc}") from None
-    source_signature = source_meta.get("source_signature")
-    if pool_manifest.get("source_signature") != source_signature:
-        raise make_error(
-            status_code=422,
-            detail="股票池与数据源签名不一致，请重新建池后再回测",
-        )
-    run_signature = run_manifest.get("source_signature")
-    if run_signature not in (None, source_signature):
-        raise make_error(
-            status_code=422,
-            detail="因子运行与数据源签名不一致，请重新生成因子后再回测",
-        )
-
-    confirmation_path = run_dir / "confirmation_manifest.json"
-    if not confirmation_path.is_file() or _read_json(confirmation_path).get("status", "finished") != "finished":
-        raise make_error(status_code=422, detail="请等待有效性检验完成后回测合格因子")
-    accepted = _accepted_factor_rows(run_dir)
-    if not accepted:
-        raise make_error(
-            status_code=422,
-            detail="该因子运行没有合格因子（confirmed_factors.jsonl 为空），请先生成因子",
-        )
-    available_ids = [row["factor_id"] for row in accepted]
-    selected_ids: Optional[List[str]] = None
-    if request.factor_ids is not None:
-        requested = {str(value).strip() for value in request.factor_ids if str(value).strip()}
-        if not requested:
-            raise make_error(status_code=422, detail="请至少选择一个因子")
-        unknown = sorted(requested - set(available_ids))
-        if unknown:
-            raise make_error(
-                status_code=422,
-                detail=f"{len(unknown)} 个因子不在该运行中（示例：{'、'.join(unknown[:5])}），请刷新后重试",
-            )
-        selected_ids = [factor_id for factor_id in available_ids if factor_id in requested]
+        raise make_error(status_code=422, detail=str(exc)) from None
+    if pool_manifest.get("source_signature") != source_meta.get("source_signature"):
+        raise make_error(status_code=422, detail="股票池与数据源签名不一致，请重新建池后再回测")
 
     source_start = _cache_ymd(source_meta.get("date_min"))
     source_end = _cache_ymd(source_meta.get("date_max"))
-    panel_start, panel_end = _factor_run_panel_bounds(run_manifest)
-    default_start = panel_start or source_start
-    default_end = panel_end or source_end
+    default_start = _cache_ymd(pool_manifest.get("selection_start")) or source_start
+    default_end = _cache_ymd(pool_manifest.get("selection_end")) or source_end
     start = _parse_ymd(request.start_date, "start_date") if request.start_date else default_start
     end = _parse_ymd(request.end_date, "end_date") if request.end_date else default_end
     if start is None or end is None:
@@ -622,13 +573,14 @@ def create_factor_backtest(request: FactorBacktestRequest) -> Dict[str, Any]:
         "as_of": request.as_of,
         "data_source": source,
         "pools_root": str(common.POOLS_ROOT),
-        "factor_run_dir": str(run_dir),
+        "factor_run_dir": None,
+        "library_factors": factors,
+        "pool_manifest": pool_manifest,
+        "pool_codes": pool_codes,
         "outputs_root": str(common.RESULTS_ROOT),
         "backtest_config": backtest_config,
         "expected_pool_id": pool_id,
     }
-    if selected_ids is not None:
-        payload["factor_ids"] = selected_ids
 
     try:
         job_dir = create_platform_job(common.JOBS_ROOT, "backtest_factors", payload)
@@ -648,16 +600,16 @@ def create_factor_backtest(request: FactorBacktestRequest) -> Dict[str, Any]:
             "backtest_id": job_dir.name,
             "status": "queued",
             "operation": "backtest_factors",
-            "factor_run_id": request.factor_run_id,
+            "factor_run_id": "_library",
             "pool_id": pool_id,
             "data_source": source,
-            "accepted_total": len(accepted),
-            "selected_total": len(selected_ids) if selected_ids is not None else len(accepted),
+            "accepted_total": len(factors),
+            "selected_total": len(factors),
             "warnings": warnings,
             "request_summary": {
-                "factor_run_id": request.factor_run_id,
+                "factor_run_id": "_library",
                 "pool_id": pool_id,
-                "factor_ids": selected_ids,
+                "library_factor_ids": [row["library_factor_id"] for row in factors],
                 **backtest_config,
             },
         }
@@ -668,26 +620,23 @@ def get_factor_backtests(
     pool_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """列出某个因子运行下所有批次回测（按创建时间倒序）。"""
-    run_dir = _factor_run_dir(factor_run_id)
-    run_manifest = _manifest_or_404(run_dir, "factor_run.json", "factor run")
-    run_pool_id = str(run_manifest.get("pool_id") or "").strip()
-    if pool_id and pool_id != run_pool_id:
-        raise make_error(status_code=422, detail="factor run 与 pool_id 不匹配")
+    base = common.RESULTS_ROOT / "factor"
+    if factor_run_id == "_library":
+        directories = ([_safe_child(base, pool_id) / "_library"] if pool_id else base.glob("*/_library"))
+    else:
+        run_dir = _factor_run_dir(factor_run_id)
+        run_manifest = _manifest_or_404(run_dir, "factor_run.json", "factor run")
+        run_pool_id = str(run_manifest.get("pool_id") or "").strip()
+        if pool_id and pool_id != run_pool_id:
+            raise make_error(status_code=422, detail="factor run 与 pool_id 不匹配")
+        directories = [_safe_child(_safe_child(base, run_pool_id), factor_run_id)] if run_pool_id else []
     batches: List[Dict[str, Any]] = []
-    if run_pool_id:
-        try:
-            pool_dir = _safe_child(common.RESULTS_ROOT / "factor", run_pool_id)
-            run_result_dir = _safe_child(pool_dir, factor_run_id)
-        except DomainError:
-            raise
-        if run_result_dir.is_dir():
-            for batch_dir in run_result_dir.iterdir():
-                if not batch_dir.is_dir() or not (batch_dir / "factor_backtest_manifest.json").is_file():
-                    continue
-                try:
-                    batches.append(_batch_summary(batch_dir))
-                except DomainError:
-                    continue
+    for directory in directories:
+        for path in directory.glob("*/factor_backtest_manifest.json"):
+            try:
+                batches.append(_batch_summary(path.parent))
+            except DomainError:
+                continue
     batches.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
     return _sanitize({"total": len(batches), "batches": batches})
 

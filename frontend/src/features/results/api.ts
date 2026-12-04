@@ -34,6 +34,13 @@ export type ResultSummary = {
 export type ResultFile = { name: string; size: number; updated_at: string };
 
 export type ResultDetail = {
+  library_factor_id?: number;
+  source_run_id?: string;
+  source_factor_id?: string;
+  category?: string;
+  preference?: string;
+  effective_expression?: string;
+  direction?: number;
   run_name: string;
   run_key: string;
   created_at: string | null;

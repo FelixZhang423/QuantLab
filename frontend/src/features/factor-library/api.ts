@@ -1,3 +1,4 @@
+import type { SegmentMetrics } from "../factor-backtest/api"
 import { apiGet, apiPost, withQuery } from "../../shared/api/base"
 
 export type FactorReview = {
@@ -34,6 +35,13 @@ export type AdmissionDecision = {
 
 export type Factor = FactorReview & {
   admission?: AdmissionDecision
+  library_factor_id?: number
+  segments?: Record<string, SegmentMetrics>
+  ic?: number | null
+  score?: number | null
+  rank_ic?: number | null
+  icir?: number | null
+  coverage?: number | null
 
   run_id: string
 
@@ -155,3 +163,17 @@ export const startAdmission = (pool_id: string, selection: [string, string][]) =
     pool_id,
     selection,
   })
+
+
+export async function fetchOfficialFactors(poolId: string) {
+  const rows: Factor[] = []
+  for (let offset = 0; ; offset += 100) {
+    const page = await fetchLibrary({ pool_id: poolId, scope: "official", q: "", offset, limit: 100 })
+    rows.push(...page.rows)
+    if (rows.length >= page.total || page.rows.length === 0) {
+      const official = rows.filter((row): row is Factor & { library_factor_id: number } => typeof row.library_factor_id === "number")
+      if (official.length !== rows.length) throw new Error("正式因子库接口缺少记录 ID，请确认后端已更新。")
+      return official
+    }
+  }
+}

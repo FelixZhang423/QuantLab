@@ -28,13 +28,22 @@ def connection(pool_id=None):
             cur.execute("SELECT RELEASE_LOCK(%s)", (key,))
 
 
+def read_official(cur, pool_id=None):
+    sql = "SELECT id, payload FROM factor_library"
+    if pool_id:
+        cur.execute(sql + " WHERE pool_id=%s ORDER BY id", (pool_id,))
+    else:
+        cur.execute(sql + " ORDER BY id")
+    return [{**mysql._json_value(row["payload"]), "library_factor_id": row["id"]} for row in cur.fetchall()]
+
+
 def read(cur, pool_id=None):
-    result = []
-    for table in ("factor_library", "factor_admission"):
-        sql = f"SELECT payload FROM {table}"
-        cur.execute(sql + " WHERE pool_id=%s", (pool_id,)) if pool_id else cur.execute(sql)
-        result.append([mysql._json_value(row["payload"]) for row in cur.fetchall()])
-    return result
+    official = read_official(cur, pool_id)
+    if pool_id:
+        cur.execute("SELECT payload FROM factor_admission WHERE pool_id=%s", (pool_id,))
+    else:
+        cur.execute("SELECT payload FROM factor_admission")
+    return official, [mysql._json_value(row["payload"]) for row in cur.fetchall()]
 
 
 def write(cur, pool_id, decisions):

@@ -50,9 +50,9 @@
 | `GET /api/pools` `/{pool_id}` | 因子股票池 | **MySQL 优先**（`pools.manifest` + `pool_codes`），回退 `var/data_cache/pools/*/manifest.json` + `codes.txt` | 5 个股票池；响应带 `storage` 标记 |
 | `DELETE /api/pools/{pool_id}?confirm=true` | 股票池详情抽屉 | 同步删除 MySQL `pools/pool_codes/pool_candidates/pool_stats` + 本地池目录 | 返回 `deleted_local/deleted_mysql/warnings` |
 | `GET /api/factor-runs` `/{run_id}` | 因子回测（运行选择）/ 因子生成（运行历史） | **本地 `var/factor_runs/` + MySQL `factor_runs` 合并**：本地 `factor_run.json` + `accepted_factors.jsonl`，MySQL 提供训练元数据与跨机器记录 | 合格因子清单、生成指标、训练时长 / 设备 / 超参数 |
-| `POST /api/factor-backtests` | 因子回测（提交） | 复用 `backtest_accepted_factors`，按 pool/run 绑定的快照读取面板（旧 local 来源拒绝执行） | 202 + `job_id`（后台任务） |
+| `POST /api/factor-backtests` | 因子回测（提交） | 复用 `backtest_accepted_factors`，按股票池和任务区间建立面板，因子取自正式库（旧 local 来源拒绝执行） | 202 + `job_id`（后台任务） |
 | `GET /api/factor-backtests` `/{backtest_id}` `/.../files/{file}` | 因子回测（批次结果） | `var/outputs/saved_backtests/factor/<pool>/<run>/<backtest_id>/` | 批次汇总行、失败明细与 CSV 下载 |
-| `POST /api/factor-compositions` | 因子组合（提交） | 多个已确认 factor run + 快照面板，复用 `compose_factors` 后台任务（等权 1/N） | 202 + `job_id`（后台任务） |
+| `POST /api/factor-compositions` | 因子组合（提交） | 正式因子库 + 任务区间快照面板，复用 `compose_factors` 后台任务（等权 1/N） | 202 + `job_id`（后台任务） |
 | `GET /api/factor-compositions` `/{composition_id}` `/.../screen` | 因子组合（结果与最新选股） | `var/outputs/saved_backtests/composite/<pool_id>/<composition_id>/` | 权重、多规模指标、最新一期 TopK 选股清单 |
 | `POST /api/factor-compositions/{composition_id}/screen/refresh` | 因子组合（刷新选股清单） | 复用该规模权重 + 重新加载最新面板（不重跑组合回测） | 同步返回指定信号日的次日可买状态，并覆盖 `latest_screen.json/.csv` |
 | `POST /api/manual-backtests` | 手动回测（提交） | 股票池本地目录优先、MySQL 兜底；按 manifest 绑定的快照读取面板（旧 local 来源拒绝执行），后台执行 `run_manual_backtest` | 202 + `job_id`（后台任务） |
@@ -283,8 +283,8 @@ var/factor_runs/<run_id>/（factor_run.json + accepted_factors.jsonl）
 
 ```json
 {
-  "factor_run_id": "pool_a_20261025_ab12cd34",
-  "factor_ids": ["factor_0001_1a2b3c4d5e"],
+  "pool_id": "pool_a",
+  "library_factor_ids": [12, 24],
   "start_date": "2022-01-01", "end_date": "2025-12-31",
   "top_k": 50, "initial_cash": 100000000,
   "buy_cost": 0.0015, "sell_cost": 0.0015, "slippage": 0.0005,
@@ -292,8 +292,9 @@ var/factor_runs/<run_id>/（factor_run.json + accepted_factors.jsonl）
 }
 ```
 
-- `factor_ids` 省略或不做限制 = 回测全部合格因子；传列表 = 只回测选中因子（显式空列表 → 422）。未知 ID、空 accepted 文件、数据签名与数据源不一致 → 422。数据源按因子运行/股票池 manifest 的 `data_source` 解析：公司库任务使用快照；旧 local 池返回明确重建提示。
-- 日期缺省优先用因子运行 `runtime_manifest` 里 `panel.date_min/date_max`（实际生成面板的区间），没有时回退数据源全库区间；区间与数据源无交集 → 422，部分超出 → 200 + `warnings`（实际按数据源可用区间计算）。
+- 传入 `pool_id`，可用 `library_factor_ids` 指定同池正式因子记录。省略或传 `null` 时回测该池全部已入库因子，空列表、未知 ID 和其他股票池的 ID 返回 422。
+- 批量回测和因子组合也支持 `factor_refs: [{"run_id":"run-a","factor_id":"factor-a"}]`。该字段与 `library_factor_ids` 二选一，每对来源必须能在所选股票池的正式因子库中精确匹配。
+- 日期缺省优先使用股票池筛选范围，其次使用数据源区间。计算面板按本次任务建立，来源批次用于追溯。
 - `top_k` 1–1000；`initial_cash > 0`；`buy_cost / sell_cost / slippage ∈ [0, 0.1]`；`min_cost ≥ 0`；`max_weight_per_stock ∈ (0, 1]`。
 - 服务端只把**白名单参数**写进任务 payload（master/pool/factor run/output 路径全部由服务端常量给出，客户端不能指定路径）；任务由 `create_platform_job(..., "backtest_factors", ...)` 创建并 `spawn_platform_job` 起子进程。
 - 返回 `{job_id, backtest_id, status:"queued", operation:"backtest_factors", factor_run_id, pool_id, accepted_total, selected_total, warnings, request_summary}`；`backtest_id` 与 `job_id` 相同，是输出目录的版本后缀。
@@ -509,8 +510,7 @@ POST /api/factor-compositions/{composition_id}/screen/refresh（不重跑组合�
 ```json
 {
   "pool_id": "bank_20261020",
-  "factor_run_ids": ["ppo_run_20261101_ab12"],
-  "factor_ids": null,
+  "library_factor_ids": null,
   "selection_metric": "score",
   "mutual_ic_threshold": 0.8,
   "z_clip": 3.0,
@@ -525,15 +525,15 @@ POST /api/factor-compositions/{composition_id}/screen/refresh（不重跑组合�
 }
 ```
 
-- `factor_ids` 省略或 `null` = 按 `selection_metric`（当前只支持 `score`）自动取前 `max_factors` 个；显式列表 = 只组合这些 confirmed 因子，仍会做 mutual IC 去重和容量上限。列表里的因子必须来自所选运行且已通过测试确认，否则 422。
+- `library_factor_ids` 省略或 `null` 时从指定股票池的正式库自动选因子，显式列表指定库记录。仍按本次窗口做组合内相关性筛选。
 - **等权 1/N**：入选因子权重全部为 `1/N`；综合 alpha = 各因子按训练 IC 方向校正后、每日截面 z-score 的等权平均。
 - `z_clip` 为每日截面 z-score 的对称截断阈值（如 `3.0` 表示 ±3σ）；`null` 表示不截断。截断会改变当日均值，这是有意的极值处理，不是 bug。
 - mutual IC 去重：用**绝对值**比较（`|IC| > threshold` 视为重复），因为等权组合没有优化器可以抵消负相关/反向暴露。达到容量后新候选直接以 `capacity_limit` 拒绝，因此最终入选数可能小于请求规模。
 - `sweep_sizes` 是组合规模（因子数）列表，必须全部为正且不超过 `max_factors`；实际入选不足时按实际数量回测，清单中的 `underfilled_final_size` 会记录；`default_size` 取已完成的最大规模。
-- 所有 `factor_run_ids` 必须属于同一个 `pool_id`，且已完成测试确认、本地运行目录存在、`source_signature` 与当前数据源一致；多个运行的快照不一致时必须显式传 `snapshot_id`，否则 422。`start_date` / `end_date` 省略时跟随股票池的 `selection_start ~ selection_end`。
+- 所选正式因子必须全部属于 `pool_id`。任务使用库内保存的有效表达式和方向统一计算，为本次区间建立面板。日期缺省跟随股票池的筛选窗口。
 - 参数范围：`top_k 1–1000`、`max_factors 1–500`、`mutual_ic_threshold 0–1`、`z_clip 0–10`（`null` 关闭）、`target_horizon 1–250`、`rebalance_freq ∈ {1D, 1W, 2W, 1M}`、`max_weight_per_stock (0, 1]`。
 - 提交时返回的 `warnings` 会提示三类风险：`top_k × max_weight_per_stock < 1`（组合必然留现金）、mutual IC 阈值 > 0.9（去重偏弱）、候选因子数少于 `max_factors`（规模会不足）。
-- 返回 `{job_id, status:"queued", operation:"compose_factors", pool_id, data_source, factor_run_ids, factor_ids, candidate_total, selected_total, warnings, request_summary}`。
+- 返回 `{job_id, status:"queued", operation:"compose_factors", pool_id, data_source, factor_run_ids, library_factor_ids, candidate_total, selected_total, warnings, request_summary}`。
 
 **任务的 `progress`**（`GET /api/jobs/{job_id}`）按阶段写入：`stage ∈ {loaded, evaluating, correlating, evaluating_marginal, selecting, optimizing_weights, backtesting}`，并带 `candidate_index / candidate_count / accepted_count`；回测阶段额外带 `current_size / completed_sizes`。前端按候选进度和已完成规模估算进度条。
 

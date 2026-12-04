@@ -50,10 +50,18 @@ class FactorGenerationRequest(BaseModel):
     quality: Optional[Dict[str, Optional[float]]] = None
 
 
+class FactorSourceRef(BaseModel):
+    run_id: str
+    factor_id: str
+
+
 class FactorBacktestRequest(BaseModel):
     snapshot_id: Optional[str] = None
     as_of: Optional[str] = None
-    factor_run_id: str
+    pool_id: Optional[str] = None
+    library_factor_ids: Optional[List[int]] = None
+    factor_refs: Optional[List[FactorSourceRef]] = None
+    factor_run_id: Optional[str] = None
     factor_ids: Optional[List[str]] = None
     start_date: Optional[str] = None
     end_date: Optional[str] = None
@@ -75,9 +83,9 @@ class FactorCompositionRequest(BaseModel):
     snapshot_id: Optional[str] = None
     as_of: Optional[str] = None
     pool_id: str
-    factor_run_ids: List[str]
-    # None = 自动按 selection_metric 排序取前 max_factors 个；
-    # 显式列表 = 只组合这些 confirmed 因子（仍会做 mutual IC 去重与容量上限）。
+    library_factor_ids: Optional[List[int]] = None
+    factor_refs: Optional[List[FactorSourceRef]] = None
+    factor_run_ids: List[str] = Field(default_factory=list)
     factor_ids: Optional[List[str]] = None
     selection_metric: str = "score"
     min_score: Optional[float] = None

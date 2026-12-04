@@ -203,6 +203,8 @@ def _result_detail_payload(run_dir: Path, run_key: str) -> Dict[str, Any]:
             "result_type": manifest.get("result_type"),
             "canonical_expression": manifest.get("canonical_expression"),
             "components": manifest.get("components"),
+            **{key: manifest[key] for key in ("library_factor_id", "source_run_id", "source_factor_id",
+                "category", "preference", "effective_expression", "direction") if key in manifest},
             "pool_id": manifest.get("pool_id"),
             "factor_run_id": manifest.get("factor_run_id"),
             "backtest_id": manifest.get("backtest_id"),

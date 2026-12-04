@@ -1,23 +1,16 @@
-import { runsWithSelection, type LibrarySelection } from "../factor-library/selection";
-import { qualificationReason } from "./validity";
-import { useEffect, useMemo, useRef, useState } from "react";
+import type { LibrarySelection } from "../factor-library/selection";
+import { fetchOfficialFactors, type Factor } from "../factor-library/api";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Descriptions, Divider, Drawer, Empty, Flex, Form, Input, InputNumber, message, Modal, Popconfirm, Progress, Row, Select, Skeleton, Space, Spin, Statistic, Steps, Switch, Table, Tag, Tooltip, Typography,
 } from "antd";
-import type { TableColumnsType, TableProps } from "antd";
-import { CopyOutlined, DeleteOutlined, ExperimentOutlined, FilterOutlined, LoadingOutlined, PlusOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined, TeamOutlined } from "@ant-design/icons";
+import type { TableColumnsType } from "antd";
+import { ExperimentOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 const { Text } = Typography;
 import dayjs from "dayjs";
-import { CATEGORY_META, FACTOR_CATEGORIES, classifyFactor, type FactorCategoryKey } from "../../shared/domain/factorCategories";
 import { FilterChips } from "../../components/FilterChips";
-import { LoadGate } from "../../components/LoadGate";
 import type { PageNav } from "../../app/navigation";
-import {
-  api, ApiError, useApiData, useJobPolling,
-  type AcceptedFactor, type FactorBacktestRequest,
-  type FieldInfo, type OperatorInfo,
-  type PoolCreateRequest, type PoolInfo, type PoolProvenance, type UniverseQuery, type UniverseStock, type UniverseStocks,
-} from "../../api/client";
+import { api, useApiData, useJobPolling, type FactorBacktestRequest } from "../../api/client";
 
 type DateRangeValue = { format: (template: string) => string }[];
 
@@ -34,26 +27,13 @@ type FactorBacktestFormValues = {
   maxWeight: number;
 };
 
-import { compareMetrics, formatMetric, metricNumber, validityRow, isConfirmedRun, confirmedFactors, type FactorValidityRow } from "./validity";
-
-const formatFraction = (value: unknown, digits = 2): string => {
-  const number = metricNumber(value);
-  return number == null ? "—" : `${(number * 100).toFixed(digits)}%`;
-};
+import { metricNumber } from "./validity";
 
 export function FactorBacktestPage({ navigate, initialSelection }: { navigate: PageNav; initialSelection?: LibrarySelection }) {
   const [form] = Form.useForm<FactorBacktestFormValues>();
-  const runsApi = useApiData(() => runsWithSelection(undefined, initialSelection));
   const poolsApi = useApiData(api.pools);
-  // 全部运行都展示；MySQL-only 记录保留在列表中但置灰，提示本机缺少运行目录。
-  const runs = useMemo(() => runsApi.data?.runs ?? [], [runsApi.data]);
-  const availableRuns = useMemo(
-    () => runs.filter(isConfirmedRun),
-    [runs],
-  );
-  const [runId, setRunId] = useState<string | undefined>(initialSelection?.runIds[0]);
-  const libraryDraft = useRef(initialSelection);
-  const [selected, setSelected] = useState<React.Key[]>([]);
+  const [poolId, setPoolId] = useState(initialSelection?.poolId);
+  const [selected, setSelected] = useState<React.Key[]>(initialSelection?.libraryFactorIds ?? []);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [factorPage, setFactorPage] = useState(1);
   const [factorPageSize, setFactorPageSize] = useState(10);
@@ -63,66 +43,44 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
   const { job, error: jobError, polling } = useJobPolling(jobId);
 
   useEffect(() => {
-    if (!runsApi.data) return;
-    if (availableRuns.length === 0) {
-      setRunId(undefined);
-      return;
-    }
-    if (!runId || !availableRuns.some((run) => run.run_id === runId)) {
-      setRunId(availableRuns[0].run_id);
-    }
-  }, [availableRuns, runId, runsApi.data]);
+    if (!poolId && poolsApi.data?.pools[0]) setPoolId(poolsApi.data.pools[0].pool_id);
+  }, [poolId, poolsApi.data]);
 
-  const runDetailApi = useApiData(
-    () => (runId ? api.factorRun(runId) : Promise.resolve(null)),
-    [runId],
+  const libraryApi = useApiData(
+    () => poolId ? fetchOfficialFactors(poolId) : Promise.resolve([]), [poolId],
   );
-  const runDetail = runDetailApi.data?.run_id === runId ? runDetailApi.data : null;
-  const poolId = runDetail?.pool_id ?? runs.find((run) => run.run_id === runId)?.pool_id;
   const pool = poolsApi.data?.pools.find((item) => item.pool_id === poolId);
   const selectionStart = pool?.selection_start;
   const selectionEnd = pool?.selection_end;
   useEffect(() => {
     form.setFieldValue("dates", selectionStart && selectionEnd
       ? [dayjs(selectionStart), dayjs(selectionEnd)] : undefined);
-  }, [form, runId, poolId, selectionStart, selectionEnd]);
-  const factors = useMemo(() => confirmedFactors(runDetail), [runDetail]);
-  const factorRows: FactorValidityRow[] = useMemo(
-    () => factors.map(validityRow),
-    [factors],
-  );
-  useEffect(() => {
-    // 切换运行/首次加载后默认全选；用户取消勾选不会被轮询覆盖
-    const ids = factors.map(factor => factor.factor_id);
-    const draft = libraryDraft.current;
-    if (draft && runDetail?.run_id === draft.runIds[0]) {
-      setSelected(ids.filter(id => draft.factorIds.includes(id)));
-      libraryDraft.current = undefined;
-    } else {
-      setSelected(ids);
-    }
+  }, [form, poolId, selectionStart, selectionEnd]);
+  const factors = (libraryApi.data ?? []).filter(row => row.pool_id === poolId);
+  const available = new Set(factors.map(row => row.library_factor_id));
+  const selectedIds = selected.map(Number).filter(id => available.has(id));
+  const changePool = (id: string) => {
+    setPoolId(id);
+    setSelected([]);
     setCategoryFilter("all");
     setFactorPage(1);
-  }, [factors]);
-  const selectedIds = selected.map(String);
-  const allSelected = factors.length > 0 && selectedIds.length === factors.length;
+  };
 
   const finishedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!jobId || job?.status !== "finished" || finishedRef.current === jobId) return;
     finishedRef.current = jobId;
-    runsApi.reload();
     const resultBatch = job.result && typeof job.result.backtest_id === "string" ? job.result.backtest_id : null;
     navigate("result", undefined, resultBatch ? `batch:${resultBatch}` : undefined);
-  }, [jobId, job?.status, job?.result, runsApi.reload, navigate]);
+  }, [jobId, job?.status, job?.result, navigate]);
 
   const submit = async (values: FactorBacktestFormValues) => {
-    if (!runId) {
-      message.error("请选择因子运行");
+    if (!poolId) {
+      message.error("请选择股票池");
       return;
     }
     if (selectedIds.length === 0) {
-      message.error("请至少选择一个合格因子");
+      message.error("请至少选择一个库内因子");
       return;
     }
     const range = values.dates;
@@ -140,8 +98,8 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
     const minCost = values.minCost ?? 5;
     const maxWeight = values.maxWeight ?? 0.03;
     const payload: FactorBacktestRequest = {
-      factor_run_id: runId,
-      factor_ids: allSelected ? undefined : selectedIds,
+      pool_id: poolId,
+      library_factor_ids: selectedIds,
       start_date: range[0].format("YYYY-MM-DD"),
       end_date: range[1].format("YYYY-MM-DD"),
       top_k: topK,
@@ -185,107 +143,51 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
           : job.status === "failed" ? "因子回测失败"
             : `任务状态：${job.status}`;
 
-  const factorColumns: TableColumnsType<FactorValidityRow> = [
-    { title: "因子 ID", dataIndex: "factor_id", width: 180, ellipsis: true, render: (v) => <Tooltip title={v}><Text code ellipsis>{v}</Text></Tooltip> },
-    { title: "表达式", dataIndex: "expression", width: 260, ellipsis: true, render: (v) => <Tooltip title={v}><Text code ellipsis copyable>{v}</Text></Tooltip> },
-    { title: "测试 IC", dataIndex: "test_ic", width: 110, align: "right", sorter: (a, b) => compareMetrics(a.test_ic, b.test_ic), render: (v) => formatMetric(v, 4) },
-    { title: "测试 RankIC", dataIndex: "test_rank_ic", width: 110, align: "right", sorter: (a, b) => compareMetrics(a.test_rank_ic, b.test_rank_ic), render: (v) => formatMetric(v, 4) },
-    { title: "测试 ICIR", dataIndex: "test_icir", width: 110, align: "right", sorter: (a, b) => compareMetrics(a.test_icir, b.test_icir), render: (v) => formatMetric(v, 2) },
-    { title: "测试覆盖率", dataIndex: "test_coverage", width: 110, align: "right", sorter: (a, b) => compareMetrics(a.test_coverage, b.test_coverage), render: (v) => formatFraction(v, 1) },
-    { title: "测试有效天数", dataIndex: "test_days", width: 110, align: "right", sorter: (a, b) => compareMetrics(a.test_days, b.test_days), render: (v) => formatMetric(v, 0) },
-    { title: "合格原因", key: "qualification", width: 240, ellipsis: true, render: (_, record) => <Tooltip title={qualificationReason(record, (runDetail?.hyperparameters?.quality ?? {}) as Record<string, unknown>)}><Text ellipsis>{qualificationReason(record, (runDetail?.hyperparameters?.quality ?? {}) as Record<string, unknown>)}</Text></Tooltip> },
-    {
-      title: "类别",
-      key: "category",
-      width: 110,
-      render: (_, record) => {
-        const meta = CATEGORY_META[classifyFactor(String(record.expression ?? ""))];
-        return <Tag color={meta.color}>{meta.label}</Tag>;
-      },
-    },
+  const factorColumns: TableColumnsType<Factor> = [
+    { title: "因子", width: 155, render: (_, row) => row.name || row.factor_id },
+    { title: "实际使用表达式", dataIndex: "effective_expression", width: 255, ellipsis: true,
+      render: (v) => <Tooltip title={v}><Text code ellipsis>{v}</Text></Tooltip> },
+    { title: "主类别", dataIndex: "category", width: 130, render: (v) => <Tag>{v || "待分类"}</Tag> },
+    { title: "选股偏好", dataIndex: "preference", width: 220, ellipsis: true },
+    { title: "使用方向", dataIndex: "direction", width: 100, render: (v) => v === -1 ? "反向" : "正向" },
+    { title: "来源批次", dataIndex: "run_id", width: 200, ellipsis: true },
   ];
-
-  const factorCategoryCounts = useMemo(() => {
-    const counts = new Map<FactorCategoryKey, number>();
-    for (const factor of factors) {
-      const key = classifyFactor(String(factor.expression ?? ""));
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return FACTOR_CATEGORIES
-      .filter((item) => counts.get(item.key))
-      .map((item) => ({ key: item.key, label: item.label, count: counts.get(item.key) as number }));
-  }, [factors]);
-  const filteredFactors = categoryFilter === "all"
-    ? factorRows
-    : factorRows.filter((factor) => classifyFactor(String(factor.expression ?? "")) === categoryFilter);
+  const counts = new Map<string, number>();
+  for (const factor of factors) {
+    const key = factor.category || "待分类";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const factorCategoryCounts = [...counts].map(([key, count]) => ({ key, label: key, count }));
+  const filteredFactors = categoryFilter === "all" ? factors
+    : factors.filter(factor => (factor.category || "待分类") === categoryFilter);
 
   return (
     <Space direction="vertical" size={16} className="page-stack">
       <Card className="filter-card">
         <Flex justify="space-between" gap={16} wrap align="center">
           <Space wrap>
-            <Text strong><ExperimentOutlined /> 因子运行</Text>
-            <Select
-              value={runId}
-              onChange={(value) => setRunId(value)}
-              className="factor-run-select"
-              loading={runsApi.loading}
-              showSearch optionFilterProp="label"
-              placeholder={runsApi.error ? "因子运行目录不可读" : "选择已生成的因子运行"}
-              options={runs.map((run) => {
-                const available = isConfirmedRun(run);
-                return {
-                  value: run.run_id,
-                  disabled: !available,
-                  label: `${run.run_id} · ${run.pool_id ?? "未知池"} · ${run.confirmed_count ?? 0} 个合格因子${available ? "" : " · 尚未完成确认或本机缺少运行目录"}`,
-                };
-              })}
-            />
-            <Button size="small" icon={<ReloadOutlined />} onClick={runsApi.reload} loading={runsApi.loading}>刷新</Button>
-            {runs.length > 0 && (
-              <Tag color={availableRuns.length > 0 ? "blue" : "orange"}>
-                {availableRuns.length}/{runs.length} 条本机可回测
-              </Tag>
-            )}
-            {runDetail && <Tag color="blue">{factors.length} 个合格因子</Tag>}
-            {runDetail?.pool_id && <Tag>股票池 {runDetail.pool_id}</Tag>}
-            {runDetail?.created_at && <Text type="secondary">生成于 {String(runDetail.created_at).replace("T", " ")}</Text>}
+            <Text strong><ExperimentOutlined /> 股票池</Text>
+            <Select value={poolId} onChange={changePool} className="factor-run-select"
+              loading={poolsApi.loading} showSearch optionFilterProp="label" placeholder="选择股票池"
+              options={(poolsApi.data?.pools ?? []).map(pool => ({ value: pool.pool_id, label: pool.name }))}/>
+            <Button size="small" icon={<ReloadOutlined />} onClick={libraryApi.reload} loading={libraryApi.loading}>刷新因子</Button>
+            <Tag color="blue">{factors.length} 个库内因子</Tag>
           </Space>
-          <Text type="secondary">批次结果按任务 ID 版本化保存，不会覆盖历史回测</Text>
         </Flex>
       </Card>
-
-      {runsApi.error && (
-        <Alert
-          type="error" showIcon message="无法读取因子运行列表" description={runsApi.error}
-          action={<Button size="small" icon={<ReloadOutlined />} onClick={runsApi.reload}>重试</Button>}
-        />
-      )}
-      {!runsApi.loading && !runsApi.error && runs.length === 0 && (
-        <Alert
-          type="info" showIcon message="还没有可回测的因子运行"
-          description="请先在「因子生成」页生成因子，或用 CLI 生成 factor_runs/<run_id>/confirmed_factors.jsonl；本页只回测测试集确认后的因子。"
-        />
-      )}
-      {!runsApi.loading && !runsApi.error && runs.length > 0 && availableRuns.length === 0 && (
-        <Alert
-          type="warning" showIcon message="没有通过测试集门槛的合格因子运行"
-          description={`当前 ${runs.length} 条运行尚无已完成确认且本机可用的因子。可在任务中心查看自动启动的有效性检验任务。`}
-        />
-      )}
-
-      {runId && (
+      {poolsApi.error && <Alert type="error" showIcon message="股票池读取失败" description={poolsApi.error} />}
+      {poolId && (
         <Row gutter={16} className="backtest-layout">
           <Col span={10}>
             <Card title={<Space><PlayCircleOutlined />批量回测参数</Space>} className="form-card">
-              {runDetailApi.error && (
+              {libraryApi.error && (
                 <Alert
-                  type="error" showIcon style={{ marginBottom: 16 }} message="因子运行详情加载失败"
-                  description={runDetailApi.error}
-                  action={<Button size="small" onClick={runDetailApi.reload}>重试</Button>}
+                  type="error" showIcon style={{ marginBottom: 16 }} message="正式因子库加载失败"
+                  description={libraryApi.error}
+                  action={<Button size="small" onClick={libraryApi.reload}>重试</Button>}
                 />
               )}
-              {runDetailApi.loading && !runDetail && <Skeleton active paragraph={{ rows: 6 }} />}
+              {libraryApi.loading && <Skeleton active paragraph={{ rows: 6 }} />}
               <Form
                 form={form} layout="vertical" onFinish={submit}
                 initialValues={{
@@ -322,9 +224,9 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
                 <Text type="secondary">最低佣金按每笔买卖分别收取；过户费与卖出印花税另计。周／双周／月按日历周期调仓，遇休市顺延至该周期首个交易日。</Text>
                 <Button
                   size="large" block type="primary" htmlType="submit" icon={<PlayCircleOutlined />}
-                  loading={submitting} disabled={!runDetail || !isConfirmedRun(runDetail) || factors.length === 0 || selectedIds.length === 0 || polling}
+                  loading={submitting} disabled={libraryApi.loading || !!libraryApi.error || selectedIds.length === 0 || polling}
                 >
-                  回测 {selectedIds.length} 个合格因子
+                  回测 {selectedIds.length} 个库内因子
                 </Button>
               </Form>
               {warnings.length > 0 && (
@@ -356,7 +258,7 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
           </Col>
           <Col span={14}>
             <Card
-              title="合格因子清单（测试集门槛通过）"
+              title="库内因子清单"
               extra={<Text type="secondary">已选 {selectedIds.length} / {factors.length}</Text>}
               className="data-card"
             >
@@ -366,15 +268,14 @@ export function FactorBacktestPage({ navigate, initialSelection }: { navigate: P
                   value={categoryFilter}
                   onChange={(key) => { setCategoryFilter(key); setFactorPage(1); }}
                 />
-                <Text type="secondary">表格展示原始表达式在测试集上的真实指标，缺失显示「—」。通过 train／valid 质量门槛的是候选因子；经独立 test 门槛确认后才是合格因子。回测方向仅由训练 IC 确定，负 IC 因子自动反向；不使用验证集或测试集选方向。</Text>
                 <Table
-                  rowKey="factor_id" size="middle" tableLayout="fixed" columns={factorColumns} dataSource={filteredFactors}
-                  loading={runDetailApi.loading} scroll={{ x: 1400 }}
+                  rowKey="library_factor_id" size="middle" tableLayout="fixed" columns={factorColumns} dataSource={filteredFactors}
+                  loading={libraryApi.loading} scroll={{ x: 1400 }}
                   pagination={{ current: factorPage, pageSize: factorPageSize, showSizeChanger: true,
                     pageSizeOptions: [10, 20, 50], showTotal: (total) => `共 ${total} 个因子`,
                     onChange: (page, size) => { setFactorPage(size !== factorPageSize ? 1 : page); setFactorPageSize(size); } }}
                   rowSelection={{ preserveSelectedRowKeys: true, selectedRowKeys: selected, onChange: (keys) => setSelected(keys) }}
-                  locale={{ emptyText: runDetail && factors.length === 0 ? "该运行没有合格因子" : "请选择因子运行" }}
+                  locale={{ emptyText: "该股票池暂无已入库因子" }}
                 />
               </Space>
             </Card>

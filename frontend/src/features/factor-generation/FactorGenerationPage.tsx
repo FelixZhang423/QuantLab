@@ -11,7 +11,6 @@ import dayjs, { type Dayjs } from "dayjs";
 import { confirmationRow } from "./confirmation";
 import { asNumber, fmtInteger, fmtNumber, fmtPercent, segmentOf } from "./metrics";
 import { RunConfirmation } from "./RunConfirmation";
-import { CATEGORY_META, FACTOR_CATEGORIES, classifyFactor, type FactorCategoryKey } from "../../shared/domain/factorCategories";
 import { fieldCategory } from "../../shared/domain/fieldCategories";
 import { FilterChips } from "../../components/FilterChips";
 import type { PageNav } from "../../app/navigation";
@@ -47,7 +46,7 @@ type GenFormValues = {
   minValidIcir?: number;
 };
 
-type GenFactorRow = AcceptedFactor & { category: FactorCategoryKey; phase: "candidate" | "confirmed"; confirmationText: string };
+type GenFactorRow = AcceptedFactor & { category: string; phase: "candidate" | "confirmed"; confirmationText: string };
 
 /** 后端 ProgressCallback 上报的 stage 顺序（与 custom_bt/factor_generation.py 一致） */
 const GEN_STEPS = [
@@ -389,7 +388,7 @@ export function FactorGenerationPage({ navigate, initialRunId, initialJobId }: {
     () =>
       (runDetail?.candidate_factors ?? [])
         .map((factor) => {
-          return { ...confirmationRow(factor, runDetail), category: classifyFactor(String(factor.expression ?? "")) };
+          return { ...confirmationRow(factor, runDetail), category: factor.category || "待分类" };
         })
         .sort((a, b) => asNumber(b.score) - asNumber(a.score)),
     [runDetail],
@@ -402,13 +401,11 @@ export function FactorGenerationPage({ navigate, initialRunId, initialJobId }: {
       title: "类别",
       dataIndex: "category",
       width: 100,
-      filters: FACTOR_CATEGORIES.map((item) => ({ text: item.label, value: item.key })),
+      filters: [...new Set(resultRows.map(row => row.category))].map(value => ({ text: value, value })),
       onFilter: (value, record) => record.category === value,
-      render: (key: FactorCategoryKey) => {
-        const meta = CATEGORY_META[key];
-        return <Tag color={meta.color}>{meta.label}</Tag>;
-      },
+      render: (value: string) => <Tag>{value}</Tag>,
     },
+    { title: "选股偏好", dataIndex: "preference", width: 215, ellipsis: true },
     {
       title: "Score", dataIndex: "score", width: 90, align: "right", defaultSortOrder: "descend",
       sorter: (a, b) => asNumber(a.score) - asNumber(b.score), render: (value: number | null) => fmtNumber(value),
@@ -752,7 +749,7 @@ export function FactorGenerationPage({ navigate, initialRunId, initialJobId }: {
                         PPO 使用训练集和验证集生成候选因子，生成结束后自动启动有效性检验。
                       </Text>
                       <RunConfirmation runId={runDetail.run_id} onComplete={runApi.reload} scheduleError={typeof job?.result?.validity_error === "string" ? job.result.validity_error : undefined} navigate={navigate} />
-                      <Button type="link" onClick={() => navigate("factor_backtest")}>查看合格因子回测</Button>
+                      <Button type="link" onClick={() => navigate("factor_backtest")}>打开库内因子回测</Button>
                     </Flex>
                   </>
                 ) : (

@@ -75,6 +75,18 @@ def composition_env(tmp_path, monkeypatch):
         "meta",
         lambda: {"date_min": "2024-01-01", "date_max": "2024-12-31", "source_signature": "sig"},
     )
+    from repositories import factor_admission_store, factor_library_store
+    from contextlib import nullcontext
+    def official(_, pool):
+        if pool != "pool_a":
+            return []
+        return [{"library_factor_id": index, "pool_id": pool, "run_id": source, "factor_id": "same",
+                 "expression": expression, "canonical_expression": expression, "effective_expression": expression,
+                 "interpretation_expression": expression, "direction": 1, "training_ic": .07}
+                for index, source, expression in [(1, "run_a", "close"), (2, "archived", "open")]]
+    monkeypatch.setattr(factor_admission_store, "connection", lambda: nullcontext(None))
+    monkeypatch.setattr(factor_admission_store, "read_official", official)
+    monkeypatch.setattr(factor_library_store, "load_annotations", lambda _: {})
     monkeypatch.setattr(composition_service, "spawn_platform_job", lambda job_dir: None)
     return {
         "tmp": tmp_path,
@@ -88,8 +100,7 @@ def composition_env(tmp_path, monkeypatch):
 def _request(**overrides) -> FactorCompositionRequest:
     payload = {
         "pool_id": "pool_a",
-        "factor_run_ids": ["run_a"],
-        "factor_ids": ["f1"],
+        "library_factor_ids": [1],
         "mutual_ic_threshold": 0.8,
         "z_clip": 3.0,
         "sweep_sizes": [1],
@@ -108,20 +119,20 @@ def test_create_composition_dispatches_equal_weight_payload(composition_env):
     assert response["status"] == "queued"
     assert response["operation"] == "compose_factors"
     assert response["selected_total"] == 1
-    assert response["candidate_total"] == 2
+    assert response["candidate_total"] == 1
     assert any("无法满仓" in warning for warning in response["warnings"])
     job_dir = composition_env["jobs_root"] / response["job_id"]
     config = json.loads((job_dir / "platform_job.json").read_text(encoding="utf-8"))
     payload = config["payload"]
     assert payload["pool_id"] == "pool_a"
     assert "weight_method" not in payload
-    assert payload["factor_ids"] == ["f1"]
+    assert payload["library_factors"][0]["library_factor_id"] == 1
     assert payload["z_clip"] == 3.0
     assert payload["sweep_sizes"] == [1]
     assert payload["max_factors"] == 1
     assert payload["backtest_config"]["start_date"] == "2024-01-01"
     assert payload["backtest_config"]["end_date"] == "2024-01-31"
-    assert payload["factor_run_dirs"] == [str((composition_env["runs_root"] / "run_a").resolve())]
+    assert payload["factor_run_dirs"] == []
 
 
 @pytest.mark.parametrize(
@@ -131,8 +142,8 @@ def test_create_composition_dispatches_equal_weight_payload(composition_env):
         ({"z_clip": 0}, "z_clip"),
         ({"max_factors": 0}, "max_factors"),
         ({"sweep_sizes": [1, 2]}, "sweep_sizes"),
-        ({"factor_ids": ["f1", "f2"], "max_factors": 1}, "max_factors"),
-        ({"factor_ids": ["missing"]}, "不在所选运行中"),
+        ({"library_factor_ids": [1, 2], "max_factors": 1}, "max_factors"),
+        ({"library_factor_ids": [999]}, "必须全部已入库"),
     ],
 )
 def test_create_composition_rejects_invalid_requests(composition_env, overrides, expected):
@@ -144,45 +155,40 @@ def test_create_composition_rejects_invalid_requests(composition_env, overrides,
 
 
 def test_create_composition_rejects_pool_mismatch(composition_env):
-    run_dir = composition_env["runs_root"] / "run_b"
-    _write_json(
-        run_dir / "factor_run.json",
-        {"run_id": "run_b", "pool_id": "other_pool", "source_signature": "sig"},
-    )
-    _write_confirmed(run_dir)
-
-    with pytest.raises(DomainError) as error:
-        composition_service.create_factor_composition(
-            _request(factor_run_ids=["run_b"], factor_ids=None, max_factors=2)
-        )
-
-    assert error.value.status_code == 422
-    assert "不一致" in error.value.detail
+    with pytest.raises(DomainError, match="属于当前股票池"):
+        composition_service.create_factor_composition(_request(pool_id="other_pool"))
 
 
 @pytest.mark.parametrize("requested", [None, "chosen_snapshot"])
-def test_mixed_run_snapshots_dispatch_common_panel(composition_env, requested):
-    run_dir = composition_env["runs_root"] / "run_b"
-    _write_json(run_dir / "factor_run.json", {
-        "run_id": "run_b", "pool_id": "pool_a", "snapshot_id": "snap_b", "source_signature": "sig",
-    })
-    _write_confirmed(run_dir)
+def test_library_composition_uses_shared_panel_without_source_directories(composition_env, requested):
     response = composition_service.create_factor_composition(
-        _request(factor_run_ids=["run_a", "run_b"], snapshot_id=requested)
+        _request(library_factor_ids=[1, 2], max_factors=2, snapshot_id=requested)
     )
-    job = composition_env["jobs_root"] / response["job_id"] / "platform_job.json"
-    assert json.loads(job.read_text(encoding="utf-8"))["payload"]["snapshot_id"] == requested
+    config = composition_env["jobs_root"] / response["job_id"] / "platform_job.json"
+    payload = json.loads(config.read_text(encoding="utf-8"))["payload"]
+    assert payload["snapshot_id"] == requested
+    assert payload["factor_run_dirs"] == []
+    assert [(row["factor_id"], row["source_run_id"], row["source_factor_id"]) for row in payload["library_factors"]] == [
+        ("library_1", "run_a", "same"), ("library_2", "archived", "same"),
+    ]
 
 
-def test_create_composition_requires_confirmed_run(composition_env):
-    confirmation = composition_env["runs_root"] / "run_a" / "confirmation_manifest.json"
-    _write_json(confirmation, {"status": "running"})
+def test_create_composition_cannot_bypass_library_using_batch(composition_env):
+    with pytest.raises(DomainError, match="正式因子库"):
+        composition_service.create_factor_composition(_request(library_factor_ids=None, factor_run_ids=["run_a"]))
 
-    with pytest.raises(DomainError) as error:
-        composition_service.create_factor_composition(_request())
 
-    assert error.value.status_code == 422
-    assert "有效性检验" in error.value.detail
+def test_library_composition_resolves_exact_source_pair(composition_env):
+    response = composition_service.create_factor_composition(
+        _request(library_factor_ids=None, factor_refs=[{"run_id": "archived", "factor_id": "same"}])
+    )
+    assert response["library_factor_ids"] == [2]
+    assert response["selected_total"] == 1
+
+    with pytest.raises(DomainError, match="必须全部已入库"):
+        composition_service.create_factor_composition(
+            _request(library_factor_ids=None, factor_refs=[{"run_id": "unlisted", "factor_id": "same"}])
+        )
 
 
 def _write_composition_result(results_root: Path) -> Path:
