@@ -6,6 +6,7 @@ import json
 import logging
 import traceback
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Mapping
@@ -13,8 +14,9 @@ from uuid import uuid4
 
 from custom_bt.factor_composition import compose_factors
 from custom_bt.factor_backtest import backtest_accepted_factors
-from custom_bt.factor_generation import new_factor_run_id, run_factor_generation
+from custom_bt.factor_generation import finalize_interrupted_generation, new_factor_run_id, run_factor_generation
 from repositories.job_store import atomic_write_json, load_job_status, update_job_status
+from repositories.snapshot_store import _request_lock
 from custom_bt.manual_backtest import run_manual_backtest
 from custom_bt.pools import create_pool_from_company
 from workers.job_runner import spawn_platform_job
@@ -109,8 +111,6 @@ def create_platform_job(
 
 
 def start_factor_validity_job(jobs_root, factor_run_dir, snapshot_root=None):
-    from repositories.snapshot_store import _request_lock
-
     run_dir = Path(factor_run_dir).resolve()
     link = run_dir / "validity_job.json"
     with _request_lock(run_dir, "validity-job"):
@@ -156,7 +156,7 @@ def schedule_confirmed_interpretation(jobs_root, factor_run_dir, result):
         logging.getLogger(__name__).warning("合格因子的解读任务未能启动", exc_info=True)
 
 
-def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | None = None) -> dict:
+def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | None = None, *, interrupted_status=None) -> dict:
     if operation == "create_pool":
         from repositories.company_source import resolve_data_source
         options = dict(payload)
@@ -206,6 +206,8 @@ def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | N
                     frozen = json.loads(manifest.read_text("utf-8"))
                     if frozen.get("job_id") == job_dir.name and frozen.get("generation_status") == "finished":
                         return frozen
+            if interrupted_status is not None:
+                return finalize_interrupted_generation(options, interrupted_status)
             last_update = 0.0
             last_stage = ""
             pool_id = str(options.get("pool_id") or "")
@@ -351,7 +353,7 @@ def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | N
     raise ValueError(f"unsupported platform operation: {operation}")
 
 
-def run_platform_job(job_dir: str | Path) -> dict:
+def run_platform_job(job_dir: str | Path, *, finalize_interrupted_generation: bool = False) -> dict:
     """Execute one platform job and persist queued/running/finished state."""
     path = Path(job_dir).expanduser().resolve()
     config_path = path / "platform_job.json"
@@ -362,9 +364,22 @@ def run_platform_job(job_dir: str | Path) -> dict:
     payload = config.get("payload", {})
     if operation not in SUPPORTED_OPERATIONS:
         raise ValueError(f"unsupported platform operation: {operation}")
+    if finalize_interrupted_generation and operation != "generate_factors":
+        raise ValueError("只能提前收尾因子生成任务")
+    lock = _request_lock(path, "generation-worker") if operation == "generate_factors" else nullcontext()
+    with lock:
+        return _execute_platform_job(path, operation, payload, finalize_interrupted_generation)
+
+
+def _execute_platform_job(path: Path, operation: str, payload: Mapping[str, Any], finalize: bool) -> dict:
     try:
-        update_job_status(path, "running", f"running platform operation: {operation}")
-        result = _run_operation(operation, payload, path)
+        if finalize:
+            previous = load_job_status(path)
+            update_job_status(path, "running", "正在冻结已保存的候选因子", {"progress": previous.get("progress", {})})
+            result = _run_operation(operation, payload, path, interrupted_status=previous)
+        else:
+            update_job_status(path, "running", f"running platform operation: {operation}")
+            result = _run_operation(operation, payload, path)
         result = _jsonable(result)
         if operation == "generate_factors" and result.get("generation_status") == "finished":
             try:
@@ -373,7 +388,8 @@ def run_platform_job(job_dir: str | Path) -> dict:
             except Exception as exc:
                 logging.getLogger(__name__).exception("有效性检验任务提交失败")
                 result["validity_error"] = str(exc)
-        update_job_status(path, "finished", "platform operation finished", {"result": result})
+        message = "因子生成已提前结束，候选因子已冻结" if result.get("completion_reason") == "stopped_early" else "platform operation finished"
+        update_job_status(path, "finished", message, {"result": result})
         if operation == "confirm_factors":
             schedule_confirmed_interpretation(path.parent, payload["factor_run_dir"], result)
         return result

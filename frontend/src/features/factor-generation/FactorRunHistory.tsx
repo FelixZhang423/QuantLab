@@ -233,7 +233,9 @@ function RunFactorPreview({
     },
   ]
 
-  if (detailApi.loading) {
+  const runDetail = detailApi.data?.run_id === runId ? detailApi.data : null
+
+  if (detailApi.loading && !runDetail) {
     if (libraryView) return <FactorTableSkeleton />
     return (
       <Spin size="small" tip="读取已存储的因子…">
@@ -253,7 +255,7 @@ function RunFactorPreview({
     )
   }
 
-  if (factors.length === 0) {
+  if (!runDetail || factors.length === 0) {
     return (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -279,7 +281,8 @@ function RunFactorPreview({
         />
       )}
       <RunConfirmation
-        runId={runId}
+        key={runId}
+        run={runDetail}
         onComplete={() => {
           detailApi.reload()
           onConfirmed()

@@ -248,7 +248,7 @@ def run_job_cmd(args: argparse.Namespace) -> None:
 
 
 def run_platform_job_cmd(args: argparse.Namespace) -> None:
-    result = run_platform_job(args.job_dir)
+    result = run_platform_job(args.job_dir, finalize_interrupted_generation=args.finalize_interrupted_generation)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
 
 
@@ -361,6 +361,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_job.set_defaults(func=run_job_cmd)
     p_platform_job = sub.add_parser("run-platform-job")
     p_platform_job.add_argument("--job-dir", required=True)
+    p_platform_job.add_argument("--finalize-interrupted-generation", action="store_true",
+                                help="确认原生成进程已退出后，冻结已保存的候选因子并提交有效性检验")
     p_platform_job.set_defaults(func=run_platform_job_cmd)
     p_mysql_sync = sub.add_parser("mysql-sync", help="把本地股票池/因子运行/回测结果补录到 MySQL")
     p_mysql_sync.add_argument("--pools-root", default=None)

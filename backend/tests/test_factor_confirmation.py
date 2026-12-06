@@ -71,6 +71,56 @@ def test_post_ppo_confirmation_persists_all_results_and_reuses_without_test(gene
         assert confirm_factor_run(root, snapshots) == first
 
 
+@pytest.mark.parametrize("damaged_tail", [False, True])
+def test_interrupted_platform_generation_publishes_existing_candidates(generated, monkeypatch, damaged_tail):
+    from workers import job_dispatcher
+
+    root, snapshots = generated
+    manifest = root / "factor_run.json"
+    original = json.loads(manifest.read_text(encoding="utf-8"))
+    runtime_path = Path(original["runtime_manifest"])
+    runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
+    candidates = root / "candidate_factors.jsonl"
+    original_bytes = candidates.read_bytes()
+    config = dict(original["hyperparameters"], run_id=root.name, target_factor_count=3, max_attempts=10)
+    payload = dict(
+        pools_root=str(root.parent), pool_id="p", runtime_root=str(runtime_path.parents[2]),
+        factor_runs_root=str(root.parent), fields=runtime["fields"], splits=runtime["splits"],
+        max_backtrack_days=2, target_horizon=1, max_future_days=1, snapshot_root=str(snapshots),
+        generation_config=config,
+        pool_manifest={"pool_id": "p", "data_source": "clickhouse", "source_signature": runtime["source_signature"]},
+        pool_codes=runtime["pool_codes"],
+    )
+    job = job_dispatcher.create_platform_job(root.parent / "jobs", "generate_factors", payload)
+    job_dispatcher.update_job_status(job, "running", "interrupted", {"progress": {"attempts": 6, "timesteps": 2048}})
+    manifest.write_text(json.dumps({key: original[key] for key in ("run_id", "pool_id", "snapshot_id", "policy_version")} | {
+        "generation_status": "running",
+    }), encoding="utf-8")
+    (root / "generation_freeze.json").unlink()
+    monkeypatch.setattr(job_dispatcher, "spawn_platform_job", lambda _: None)
+
+    if damaged_tail:
+        with candidates.open("ab") as handle:
+            handle.write(b'{"partial')
+        with pytest.raises(ValueError, match="末行不完整"):
+            job_dispatcher.run_platform_job(job, finalize_interrupted_generation=True)
+        assert candidates.read_bytes() == original_bytes + b'{"partial'
+        assert not (root / "generation_freeze.json").exists()
+        assert not (root / "validity_job.json").exists()
+        return
+
+    result = job_dispatcher.run_platform_job(job, finalize_interrupted_generation=True)
+    assert candidates.read_bytes() == original_bytes
+    assert result["completion_reason"] == "stopped_early"
+    assert result["candidate_count"] == 2 and result["attempts"] == 6
+    assert not result["target_reached"]
+    assert job_dispatcher.load_job_status(job)["status"] == "finished"
+    assert job_dispatcher.run_platform_job(job, finalize_interrupted_generation=True)["validity_job_id"] == result["validity_job_id"]
+    validity = job_dispatcher.run_platform_job(job.parent / result["validity_job_id"])
+    assert validity["confirmed_count"] == 1
+    assert len(confirmed_records(root)) == 1
+
+
 def test_confirmation_freezes_candidate_set_and_thresholds(generated):
     root, snapshots = generated
     confirm_factor_run(root, snapshots)

@@ -691,7 +691,7 @@ export function FactorGenerationPage({ navigate, initialRunId, initialJobId }: {
                 ) : null}
                 {runError ? (
                   <Alert type="error" showIcon message="读取因子运行结果失败" description={runError} />
-                ) : runApi.loading ? (
+                ) : runApi.loading && !runDetail ? (
                   <Flex justify="center"><Spin tip="读取候选因子与确认记录…"><div style={{ width: 240 }} /></Spin></Flex>
                 ) : runDetail ? (
                   <>
@@ -748,7 +748,7 @@ export function FactorGenerationPage({ navigate, initialRunId, initialJobId }: {
                       <Text type="secondary">
                         PPO 使用训练集和验证集生成候选因子，生成结束后自动启动有效性检验。
                       </Text>
-                      <RunConfirmation runId={runDetail.run_id} onComplete={runApi.reload} scheduleError={typeof job?.result?.validity_error === "string" ? job.result.validity_error : undefined} navigate={navigate} />
+                      <RunConfirmation key={runDetail.run_id} run={runDetail} onComplete={runApi.reload} scheduleError={typeof job?.result?.validity_error === "string" ? job.result.validity_error : undefined} navigate={navigate} />
                       <Button type="link" onClick={() => navigate("factor_backtest")}>打开库内因子回测</Button>
                     </Flex>
                   </>

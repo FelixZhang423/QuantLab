@@ -2,49 +2,46 @@ import { useEffect, useRef, useState } from "react"
 
 import { Button, message, Space, Typography } from "antd"
 
-import { api, useApiData, useJobPolling } from "../../api/client"
+import { api, useJobPolling, type FactorRunDetail } from "../../api/client"
 import type { PageNav } from "../../app/navigation"
 
 const { Text } = Typography
 
 export function RunConfirmation({
-  runId,
+  run,
   onComplete,
   scheduleError,
   navigate,
 }: {
-  runId: string
+  run: FactorRunDetail
   onComplete: () => void
   scheduleError?: string
   navigate?: PageNav
 }) {
-  const detail = useApiData(() => api.factorRun(runId), [runId])
-
+  const passed = run.confirmation_status === "finished"
   const [retryJobId, setRetryJobId] = useState<string | null>(null)
-  const jobId = retryJobId ?? detail.data?.validity_job_id ?? null
+  const jobId = retryJobId ?? run.validity_job_id ?? null
 
   const [submitting, setSubmitting] = useState(false)
 
-  const { job, error } = useJobPolling(jobId)
+  const { job, error } = useJobPolling(passed ? null : jobId)
 
   const finished = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!jobId || job?.job_id !== jobId || job.status !== "finished" || finished.current === jobId)
+    if (passed || !jobId || job?.job_id !== jobId || job.status !== "finished" || finished.current === jobId)
       return
 
     finished.current = jobId
 
-    detail.reload()
-
     onComplete()
-  }, [jobId, job?.status, detail.reload, onComplete])
+  }, [passed, jobId, job?.job_id, job?.status, onComplete])
 
   const submit = async () => {
     setSubmitting(true)
 
     try {
-      const result = await api.confirmFactorRun(runId)
+      const result = await api.confirmFactorRun(run.run_id)
       setRetryJobId(result.job_id)
       navigate?.("factor_generation", undefined, `job:${result.job_id}`)
     } catch (err) {
@@ -54,9 +51,7 @@ export function RunConfirmation({
     }
   }
 
-  const run = detail.data
   const jobStatus = job?.job_id === jobId ? job?.status : undefined
-  const passed = run?.confirmation_status === "finished"
   const status = passed ? "已完成" : jobStatus === "queued" ? "排队中"
     : jobStatus === "running" ? "检验中"
     : jobStatus === "failed" || run?.confirmation_status === "failed" || scheduleError ? "失败"

@@ -7,6 +7,7 @@ import sys
 from datetime import datetime
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Type
 from uuid import uuid4
 
@@ -463,12 +464,16 @@ def run_factor_generation(
         if test_panel is not None:
             _close_panel(test_panel)
     finished_at = datetime.now()
+    completion_reason = getattr(runner, "completion_reason", None)
+    if completion_reason == "stopped_early":
+        started_at = runner.started_at
+        device = runner.device
     hyperparameters = {
         "target_factor_count": target_count,
         "max_attempts": max_attempts,
         "rollout_timesteps": rollout_timesteps,
         "seed": int(config.get("seed", 0)),
-        "device": device,
+        "device": device or config.get("device", "auto"),
         "target_horizon": int(target_horizon),
         "max_backtrack_days": effective_backtrack,
         "requested_max_backtrack_days": int(max_backtrack_days),
@@ -483,6 +488,7 @@ def run_factor_generation(
     candidate_count = len(read_jsonl(candidate_path))
     result = {
         "generation_status": "finished", "policy_version": 2,
+        **({"completion_reason": completion_reason} if completion_reason else {}),
         "candidate_count": candidate_count, "confirmed_count": 0, "confirmation_status": "pending",
         "candidate_sha256": snapshot_store._file_hash(candidate_path),
         "run_id": run_id,
@@ -537,3 +543,53 @@ def run_factor_generation(
     except Exception:
         logger.warning("MySQL persist failed for factor run %s", run_id, exc_info=True)
     return result
+
+
+def finalize_interrupted_generation(options: Mapping[str, object], job_status: Mapping[str, object]) -> dict:
+    """Publish the durable candidates after the original worker has exited."""
+    from repositories.factor_run_store import read_jsonl
+
+    config = dict(options["generation_config"])
+    run_id = str(config["run_id"])
+    runs_root = Path(options["factor_runs_root"]).resolve()
+    run_dir = (runs_root / run_id).resolve()
+    if run_dir.parent != runs_root or run_dir.name != run_id:
+        raise ValueError("无效的因子运行目录")
+    run = json.loads((run_dir / "factor_run.json").read_text(encoding="utf-8"))
+    snapshot_id = run.get("snapshot_id")
+    if (run.get("generation_status") != "running" or run.get("policy_version") != 2
+            or run.get("run_id") != run_id or run.get("pool_id") != options["pool_id"] or not snapshot_id
+            or options.get("snapshot_id") not in (None, snapshot_id)):
+        raise ValueError("原始任务与待收尾运行的快照或状态不一致")
+
+    candidate_path = run_dir / "candidate_factors.jsonl"
+    if not candidate_path.read_bytes().endswith(b"\n"):
+        raise ValueError("候选文件末行不完整，不能冻结")
+    candidates = read_jsonl(candidate_path)
+    if (not candidates or any(not row.get("factor_id") or not row.get("expression")
+                              or row.get("status") != "candidate" or row.get("accepted") is not True
+                              for row in candidates)
+            or len({row["factor_id"] for row in candidates}) != len(candidates)
+            or len({row["expression"] for row in candidates}) != len(candidates)):
+        raise ValueError("候选记录为空、重复或不完整，不能冻结")
+    candidate_hash = snapshot_store._file_hash(candidate_path)
+    progress = job_status.get("progress") or {}
+    state_path = run_dir / "run_state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+    attempts = max(len(candidates), int(progress.get("attempts") or 0), int(state.get("attempts") or 0))
+
+    def reuse_candidates(**runner_options):
+        metadata = runner_options["storage_metadata"]
+        if (Path(runner_options["output_dir"]) != run_dir
+                or any(row.get(key) != value for row in candidates for key, value in metadata.items())
+                or state.get("dataset_signature") not in (None, runner_options["dataset_signature"])
+                or snapshot_store._file_hash(candidate_path) != candidate_hash):
+            raise ValueError("候选记录与原始训练配置不一致，不能冻结")
+        return SimpleNamespace(
+            completion_reason="stopped_early", started_at=datetime.fromisoformat(job_status["created_at"]),
+            device=progress.get("device"), attempts=attempts, timesteps=progress.get("timesteps"),
+            target_reached=len(candidates) >= runner_options["target_count"],
+            attempts_exhausted=attempts >= runner_options["max_attempts"],
+        )
+
+    return run_factor_generation(**{**options, "snapshot_id": snapshot_id, "ppo_runner": reuse_candidates})
