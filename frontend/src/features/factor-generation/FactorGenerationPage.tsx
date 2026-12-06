@@ -866,18 +866,20 @@ export function FactorGenerationPage({ navigate, initialRunId, initialJobId }: {
           </Flex>
           <div style={{ maxHeight: 380, overflow: "auto" }}>
             {operatorsApi.error ? <Alert type="error" showIcon message={operatorsApi.error} /> : operatorsApi.loading ? <Skeleton active paragraph={{ rows: 6 }} /> : (
-              <Checkbox.Group value={operatorDraft} onChange={(values) => setOperatorDraft(values as string[])} className="full-width">
-                <Flex vertical gap={6}>
+              <Flex vertical gap={6} className="full-width">
                   {visibleOperators.map((operator: OperatorInfo) => (
-                    <Checkbox key={operator.name} value={operator.name}>
+                    <Checkbox key={operator.name} checked={operatorDraft.includes(operator.name)}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setOperatorDraft((draft) => checked ? [...draft, operator.name] : draft.filter((name) => name !== operator.name));
+                      }}>
                       <Text code>{operator.name}</Text>
                       <Tag style={{ marginLeft: 8 }}>{operator.category_cn}</Tag>
                       <Tag color="green">PPO 支持</Tag>
                       <Text type="secondary">{operator.description_cn}</Text>
                     </Checkbox>
                   ))}
-                </Flex>
-              </Checkbox.Group>
+              </Flex>
             )}
           </div>
         </Space>
