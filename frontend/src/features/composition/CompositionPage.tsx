@@ -23,7 +23,16 @@ const { Text } = Typography;
 
 type CandidateRow = AcceptedFactor & { run_id: string; run_label: string };
 type SelectionMode = "auto" | "manual";
+type StockSelectionRule = "top_n" | "industry_neutral" | "buffer" | "quantile" | "threshold";
 type RebalanceFreq = "1D" | "1W" | "2W" | "1M";
+
+const STOCK_SELECTION_LABELS: Record<StockSelectionRule, string> = {
+  top_n: "TopN 绝对排名",
+  industry_neutral: "行业中性 TopN",
+  buffer: "缓冲带 TopN",
+  quantile: "分位数选股",
+  threshold: "阈值选股",
+};
 
 const asNumber = (value: unknown, fallback = 0): number => {
   const parsed = Number(value);
@@ -47,6 +56,9 @@ const fmtDateTime = (value: string | null | undefined): string =>
 
 const methodLabel = (method: string | null | undefined): string =>
   method === "equal" ? "等权 1/N" : method === "mse" ? "MSE 优化" : method ?? "—";
+
+const stockSelectionLabel = (mode: string | null | undefined): string =>
+  STOCK_SELECTION_LABELS[(mode ?? "top_n") as StockSelectionRule] ?? mode ?? "TopN";
 
 const usableRun = (run: FactorRunSummary): boolean =>
   run.local_available !== false
@@ -95,6 +107,10 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
   const [rebalance, setRebalance] = useState<RebalanceFreq>("1D");
   const [targetHorizon, setTargetHorizon] = useState(20);
   const [range, setRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const [selectionRule, setSelectionRule] = useState<StockSelectionRule>("top_n");
+  const [selectionQuantile, setSelectionQuantile] = useState(0.1);
+  const [alphaThreshold, setAlphaThreshold] = useState(0.5);
+  const [bufferRatio, setBufferRatio] = useState(0.2);
 
   const [jobId, setJobId] = useState<string | null>(null);
   const [submission, setSubmission] = useState<FactorCompositionResponse | null>(null);
@@ -208,7 +224,7 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
         resultRunIds.every((id) => item.source_factor_run_ids.includes(id))),
     ).map((item) => ({
       value: item.composition_id,
-      label: `${fmtDateTime(item.created_at)} · ${item.composition_id} · ${methodLabel(item.weight_method)} · ${item.selected_count ?? 0} 因子`,
+      label: `${fmtDateTime(item.created_at)} · ${item.composition_id} · ${methodLabel(item.weight_method)} · ${stockSelectionLabel(item.selection_mode)} · ${item.selected_count ?? 0} 因子`,
     })),
     [historyApi.data, resultRunIds],
   );
@@ -236,6 +252,16 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
     ? screenApi.data.screen
     : null;
   const screenSummary = screen ?? detail?.result.screen ?? null;
+  const screenSelectionMode = screenSummary?.selection_mode ?? "top_n";
+  const screenSelectionLabel = STOCK_SELECTION_LABELS[screenSelectionMode as StockSelectionRule] ?? screenSelectionMode;
+  const screenFixedCount = ["top_n", "industry_neutral", "buffer"].includes(screenSelectionMode);
+  const selectionParamLabel = screenSelectionMode === "quantile" && screenSummary?.selection_quantile != null
+    ? `分位 ${fmtPercent(screenSummary.selection_quantile, 1)}`
+    : screenSelectionMode === "threshold" && screenSummary?.alpha_threshold != null
+      ? `阈值 ${fmtNumber(screenSummary.alpha_threshold, 2)}`
+      : screenSelectionMode === "buffer" && screenSummary?.buffer_ratio != null
+        ? `缓冲带 ${fmtPercent(screenSummary.buffer_ratio, 0)}`
+        : null;
 
   useEffect(() => {
     const signalDate = screen?.signal_date ?? detail?.result.screen?.signal_date;
@@ -294,7 +320,8 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
     const allowed = desiredSizes.filter((size) => size <= effectiveMax);
     return allowed.length ? allowed : (effectiveMax > 0 ? [effectiveMax] : []);
   }, [desiredSizes, effectiveMax]);
-  const cashDrag = topK > 0 && maxWeight > 0 && topK * maxWeight < 1;
+  const fixedCountMode = selectionRule === "top_n" || selectionRule === "industry_neutral" || selectionRule === "buffer";
+  const cashDrag = fixedCountMode && topK > 0 && maxWeight > 0 && topK * maxWeight < 1;
   const plannedExposure = Math.min(1, Math.max(0, topK * maxWeight));
 
   const loadComposition = (nextId: string) => {
@@ -354,6 +381,10 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
       top_k: topK,
       max_weight_per_stock: maxWeight,
       rebalance_freq: rebalance,
+      selection_mode: selectionRule,
+      selection_quantile: selectionQuantile,
+      alpha_threshold: alphaThreshold,
+      buffer_ratio: bufferRatio,
     };
     setSubmitting(true);
     setJobWarnings([]);
@@ -409,6 +440,10 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
       pool_id: detail.pool_id,
       size: detail.size,
       weight_method: "equal",
+      selection_mode: screenSelectionMode,
+      selection_quantile: screenSummary?.selection_quantile ?? null,
+      alpha_threshold: screenSummary?.alpha_threshold ?? null,
+      buffer_ratio: screenSummary?.buffer_ratio ?? null,
       z_clip: detail.manifest.z_clip,
       mutual_ic_threshold: detail.manifest.mutual_ic_threshold,
       composition_metrics: detail.result.composition_metrics,
@@ -745,7 +780,7 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
           ghost size="small" className="note-action"
           items={[{
             key: "advanced",
-            label: <Text type="secondary">高级：回测区间、TopK、单股上限与再平衡</Text>,
+            label: <Text type="secondary">高级：回测区间、选股方式、TopK、单股上限与再平衡</Text>,
             children: (
               <Space direction="vertical" size={10} className="full-width">
                 <Row gutter={12} align="bottom">
@@ -763,6 +798,7 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
                     <Text type="secondary">TopK 选股</Text>
                     <InputNumber
                       className="full-width" min={1} max={1000} value={topK}
+                      disabled={selectionRule === "quantile" || selectionRule === "threshold"}
                       onChange={(value) => setTopK(value ?? 50)}
                     />
                   </Col>
@@ -800,6 +836,55 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
                         message={`TopK × 单股上限 = ${fmtPercent(plannedExposure, 0)}，组合会保留现金`}
                       />
                     )}
+                  </Col>
+                </Row>
+                <Row gutter={12} align="bottom">
+                  <Col span={5}>
+                    <Text type="secondary">选股方式</Text>
+                    <Select
+                      className="full-width" value={selectionRule}
+                      onChange={(value) => setSelectionRule(value as StockSelectionRule)}
+                      options={(Object.keys(STOCK_SELECTION_LABELS) as StockSelectionRule[]).map((value) => ({
+                        value,
+                        label: STOCK_SELECTION_LABELS[value],
+                      }))}
+                    />
+                  </Col>
+                  {selectionRule === "quantile" && (
+                    <Col span={4}>
+                      <Text type="secondary">分位比例（0–1）</Text>
+                      <InputNumber
+                        className="full-width" min={0.01} max={1} step={0.01}
+                        value={selectionQuantile}
+                        onChange={(value) => setSelectionQuantile(value ?? 0.1)}
+                      />
+                    </Col>
+                  )}
+                  {selectionRule === "threshold" && (
+                    <Col span={4}>
+                      <Text type="secondary">综合分阈值</Text>
+                      <InputNumber
+                        className="full-width" step={0.1}
+                        value={alphaThreshold}
+                        onChange={(value) => setAlphaThreshold(value ?? 0.5)}
+                      />
+                    </Col>
+                  )}
+                  {selectionRule === "buffer" && (
+                    <Col span={4}>
+                      <Text type="secondary">缓冲带比例</Text>
+                      <InputNumber
+                        className="full-width" min={0} max={5} step={0.1}
+                        value={bufferRatio}
+                        onChange={(value) => setBufferRatio(value ?? 0.2)}
+                      />
+                    </Col>
+                  )}
+                  <Col flex="auto">
+                    <Text type="secondary">
+                      行业中性按行业分配 TopK 名额；缓冲带保留排名在 TopK×(1+比例) 内的已持有股票；
+                      分位数/阈值按比例或综合分阈值动态选股，TopK 不作为持仓数上限。
+                    </Text>
                   </Col>
                 </Row>
                 <Text type="secondary">
@@ -883,6 +968,11 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
             {compositionId && <Text code>{compositionId}</Text>}
             {displaySize && <Tag color="blue">Top {displaySize}</Tag>}
             {detail && <Tag>{weightMethodTag}</Tag>}
+            {detail && (
+              <Tag color="purple">
+                选股 {screenSelectionLabel}{selectionParamLabel ? ` · ${selectionParamLabel}` : ""}
+              </Tag>
+            )}
           </Space>}
           className="data-card"
           extra={<Space wrap>
@@ -999,7 +1089,20 @@ export function CompositionPage({ navigate, initialResult, resultsOnly = false }
                   <Tag color={screenSummary?.execution_pending ? "orange" : "green"}>
                     执行日 {screenSummary?.execution_date ?? (screenSummary?.execution_pending ? "下一交易日待定" : "—")}
                   </Tag>
-                  <Tag>选中 {screenSummary?.selected_count ?? 0} / TopK {screen?.top_k ?? topK}</Tag>
+                  <Tag color="purple">选股 {screenSelectionLabel}</Tag>
+                  {screenSelectionMode === "quantile" && screenSummary?.selection_quantile != null && (
+                    <Tag>分位 {fmtPercent(screenSummary.selection_quantile, 1)}</Tag>
+                  )}
+                  {screenSelectionMode === "threshold" && screenSummary?.alpha_threshold != null && (
+                    <Tag>阈值 {fmtNumber(screenSummary.alpha_threshold, 2)}</Tag>
+                  )}
+                  {screenSelectionMode === "buffer" && screenSummary?.buffer_ratio != null && (
+                    <Tag>缓冲带 {fmtPercent(screenSummary.buffer_ratio, 0)}</Tag>
+                  )}
+                  <Tag>
+                    选中 {screenSummary?.selected_count ?? 0}
+                    {screenFixedCount ? ` / TopK ${screen?.top_k ?? topK}` : ""}
+                  </Tag>
                   <Tag color="green">次日可买 {screenSummary?.buyable_count ?? "—"}</Tag>
                   <Tag>全市场排名 {screenSummary?.total_ranked ?? "—"}</Tag>
                   <Tag color="cyan">单股计划权重 {fmtPercent(screenSummary?.planned_weight_per_stock, 2)}</Tag>

@@ -13,7 +13,8 @@ import pandas as pd
 import common
 from common import _cache_ymd, _live_error, _parse_ymd, _read_json, _safe_child, _sanitize
 from custom_bt.engine import BacktestConfig
-from custom_bt.factor_composition import rebuild_latest_screen
+from custom_bt.factor_composition import ensure_industry_column, rebuild_latest_screen
+from custom_bt.portfolio_selection import SUPPORTED_SELECTION_MODES
 from errors import make_error
 from repositories import clickhouse as live_db
 from repositories import company_source
@@ -90,6 +91,17 @@ def _confirmed_factor_rows(run_dir: Path) -> List[Dict[str, Any]]:
 def _validate_composition_parameters(request: FactorCompositionRequest) -> Dict[str, Any]:
     if request.top_k < 1 or request.top_k > 1000:
         raise make_error(status_code=422, detail="top_k 必须在 1 到 1000 之间")
+    if request.selection_mode not in SUPPORTED_SELECTION_MODES:
+        raise make_error(
+            status_code=422,
+            detail=f"selection_mode 必须是 {'、'.join(SUPPORTED_SELECTION_MODES)} 之一",
+        )
+    if not math.isfinite(request.selection_quantile) or not 0.0 < request.selection_quantile <= 1.0:
+        raise make_error(status_code=422, detail="selection_quantile 必须在 (0, 1] 之间")
+    if not math.isfinite(request.alpha_threshold):
+        raise make_error(status_code=422, detail="alpha_threshold 必须是有限数值")
+    if not math.isfinite(request.buffer_ratio) or request.buffer_ratio < 0.0:
+        raise make_error(status_code=422, detail="buffer_ratio 不能为负数")
     if not math.isfinite(request.initial_cash) or request.initial_cash <= 0:
         raise make_error(status_code=422, detail="initial_cash 必须大于 0")
     for name, value in (
@@ -264,7 +276,10 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
             )
 
     start, end, warnings = _resolve_composition_window(request, pool_manifest, source_meta)
-    if request.max_weight_per_stock * request.top_k < 1.0:
+    if (
+        request.selection_mode in {"top_n", "industry_neutral", "buffer"}
+        and request.max_weight_per_stock * request.top_k < 1.0
+    ):
         warnings.append(
             "max_weight_per_stock 小于 1/top_k：TopK 组合无法满仓，"
             f"单票上限 {request.max_weight_per_stock:.2%}，目标仓位约 "
@@ -295,6 +310,10 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
         "slippage": request.slippage,
         "min_cost": request.min_cost,
         "max_weight_per_stock": request.max_weight_per_stock,
+        "selection_mode": request.selection_mode,
+        "selection_quantile": request.selection_quantile,
+        "alpha_threshold": request.alpha_threshold,
+        "buffer_ratio": request.buffer_ratio,
     }
     payload: Dict[str, Any] = {
         "snapshot_root": str(common.SNAPSHOT_ROOT),
@@ -588,8 +607,14 @@ def refresh_factor_composition_screen(
     try:
         top_k = int(backtest_config.get("top_k") or 50)
         max_weight_per_stock = float(backtest_config.get("max_weight_per_stock") or 0.03)
+        selection_quantile = float(backtest_config.get("selection_quantile", 0.1))
+        alpha_threshold = float(backtest_config.get("alpha_threshold", 0.5))
+        buffer_ratio = float(backtest_config.get("buffer_ratio", 0.2))
     except (TypeError, ValueError):
         raise make_error(status_code=500, detail="组合回测参数无效，无法刷新选股清单") from None
+    selection_mode = str(backtest_config.get("selection_mode") or "top_n")
+    if selection_mode not in SUPPORTED_SELECTION_MODES:
+        raise make_error(status_code=500, detail="组合选股方式无效，无法刷新选股清单")
 
     expressions = [
         str(row.get("effective_expression") or row.get("expression") or "").strip()
@@ -598,7 +623,35 @@ def refresh_factor_composition_screen(
     if not all(expressions):
         raise make_error(status_code=422, detail="因子权重缺少有效表达式，无法刷新选股清单")
 
-    panel, source = _load_refresh_panel(request.pool_id, expressions, signal_date, request.as_of)
+    existing_holdings = None
+    if selection_mode == "buffer":
+        previous_path = output_dir / "latest_screen.json"
+        if previous_path.is_file():
+            try:
+                previous = _read_json(previous_path)
+                existing_holdings = [
+                    str(row.get("code"))
+                    for row in (previous.get("rows") or [])
+                    if isinstance(row, dict) and row.get("selected") and row.get("code")
+                ]
+            except (OSError, ValueError):
+                existing_holdings = None
+
+    panel, source = _load_refresh_panel(
+        request.pool_id,
+        expressions,
+        signal_date,
+        request.as_of,
+    )
+    if selection_mode == "industry_neutral":
+        try:
+            ensure_industry_column(panel)
+        except live_db.LiveDBError as exc:
+            raise _live_error(exc) from None
+        except Exception as exc:  # noqa: BLE001 - 行业分类是外部数据，错误转为可读响应
+            raise make_error(
+                status_code=503, detail=f"加载行业分类失败：{exc}"
+            ) from None
     try:
         screen = rebuild_latest_screen(
             panel,
@@ -606,6 +659,11 @@ def refresh_factor_composition_screen(
             top_k=top_k,
             max_weight_per_stock=max_weight_per_stock,
             signal_date=signal_date.isoformat(),
+            selection_mode=selection_mode,
+            selection_quantile=selection_quantile,
+            alpha_threshold=alpha_threshold,
+            buffer_ratio=buffer_ratio,
+            existing_holdings=existing_holdings,
         )
     except ValueError as exc:
         raise make_error(status_code=422, detail=str(exc)) from None
@@ -635,6 +693,10 @@ def refresh_factor_composition_screen(
             "selected_count",
             "buyable_count",
             "planned_weight_per_stock",
+            "selection_mode",
+            "selection_quantile",
+            "alpha_threshold",
+            "buffer_ratio",
         )
     }
     entry["screen_refreshed_at"] = refreshed_at
@@ -677,12 +739,16 @@ def get_factor_compositions(pool_id: Optional[str] = None, limit: int = 50) -> D
                 continue
             if not isinstance(manifest, dict):
                 continue
+            backtest_config = manifest.get("backtest_config")
+            if not isinstance(backtest_config, dict):
+                backtest_config = {}
             compositions.append(
                 {
                     "composition_id": manifest.get("composition_id") or composition_dir.name,
                     "pool_id": manifest.get("pool_id") or pool_dir.name,
                     "created_at": manifest.get("created_at"),
                     "weight_method": manifest.get("weight_method"),
+                    "selection_mode": backtest_config.get("selection_mode") or "top_n",
                     "candidate_count": manifest.get("candidate_count"),
                     "selected_count": manifest.get("selected_count"),
                     "completed_sizes": manifest.get("completed_sizes") or [],

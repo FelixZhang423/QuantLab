@@ -168,7 +168,7 @@ python -m api
 - `GET /api/universe/options` 股票池筛选分布（行业/市场/板块/库内原始编码）
 - `GET /api/universe/stocks` 股票池候选预览（条件筛选 + 服务端分页；候选不再与本地缓存取交集）
 - `GET /api/universe/codes` 当前筛选下全部匹配代码（预览表格跨页全选/反选）
-- `POST /api/pools` 按筛选结果建池（可传 `selected_codes` 只建勾选股票；202 + job_id，后台子进程执行；选样统计直接查公司库）
+- `POST /api/pools` 按筛选结果建池（可传 `selected_codes` 用已选股票建池；202 + job_id，后台子进程执行；选样统计直接查公司库）
 - `GET /api/jobs/{job_id}` 建池任务状态（queued / running / finished / failed）
 - `GET /api/operators` 表达式算子（operator_registry + 中文说明/示例）
 - `GET /api/pools`、`GET /api/pools/{pool_id}` 股票池清单与明细（含池内代码与筛选来源）
@@ -178,7 +178,7 @@ python -m api
 - `POST /api/factor-backtests` 提交批量因子回测（可传 `factor_ids` 只回测勾选因子；202 + job_id）
 - `GET /api/factor-backtests`、`GET /api/factor-backtests/{backtest_id}` 批次列表与汇总/失败明细（每行带 `run_key`）
 - `GET /api/factor-backtests/{backtest_id}/files/{file_name}` 下载批次汇总/失败 CSV
-- `POST /api/factor-compositions` 提交因子组合（等权 1/N、多规模回测；202 + job_id）
+- `POST /api/factor-compositions` 提交因子组合（等权 1/N、TopN/行业中性/缓冲带/分位数/阈值选股、多规模回测；202 + job_id）
 - `GET /api/factor-compositions`、`GET /api/factor-compositions/{composition_id}` 组合历史与指定规模指标/权重
 - `GET /api/factor-compositions/{composition_id}/screen` 最新一期 TopK 选股清单（次日可买状态 + 单因子贡献）
 - `POST /api/manual-backtests` 按股票池 + Alpha 表达式提交手动回测（202 + job_id；从不可变快照读取面板，拒绝旧 local 池）

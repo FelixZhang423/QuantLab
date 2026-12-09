@@ -484,6 +484,14 @@ def available_panel_fields(
     return names
 
 
+def industry_by_code() -> Dict[str, str]:
+    """code → 申万一级行业名称；用于行业中性选股。"""
+    return {
+        code: str(profile.get("industry") or "未分类")
+        for code, profile in live_db.live_dim_profiles().data.items()
+    }
+
+
 def source_signature() -> str:
     return SOURCE_SIGNATURE
 
