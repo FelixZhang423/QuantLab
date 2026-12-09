@@ -186,11 +186,9 @@ function RealResultView({
         <RealMetric title="年化收益" value={metrics.annual} tone="green" />
         <RealMetric title="夏普比率" value={metrics.sharpe} suffix="" tone="blue" />
         <RealMetric title="最大回撤" value={metrics.drawdown} tone="red" />
-        <RealMetric title="换手率" value={metrics.turnover} tone="violet" />
-        <RealMetric title="交易成本" value={metrics.cost} tone="orange" />
+        <RealMetric title="换手率（双边）" value={metrics.turnover} tone="violet" />
         <RealMetric title="胜率" value={metrics.winRate} tone="cyan" />
         <RealMetric title="卡玛比率" value={detail.summary.calmar ?? null} suffix="" tone="blue" />
-        <RealMetric title="平均持仓数" value={detail.summary.average_holding_count ?? null} suffix="只" tone="violet" />
         <RealMetric title="交易次数" value={detail.summary.number_of_trades ?? null} suffix="笔" tone="cyan" />
       </div>
       <Row gutter={16}>

@@ -140,7 +140,7 @@
 .factor-library-workspace .ant-table-selection-column { padding-inline: 6px; }
 .factor-table .ant-table-pagination { margin: 0; padding: 11px 14px; }
 .factor-library-workspace .ant-pagination-total-text { color: var(--factor-muted); }
-.factor-taxonomy-table .ant-table-tbody > tr > td { padding-block: 11px; }
+.factor-taxonomy-table .ant-table-tbody > tr > td { padding-block: 4px; }
 .factor-history-card .ant-card-head { padding-block: 8px; }
 .factor-history-card .ant-card-head-wrapper { flex-wrap: wrap; gap: 8px; }
 .factor-history-card .ant-card-body { padding: 12px 16px; }

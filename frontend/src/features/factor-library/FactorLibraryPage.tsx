@@ -697,7 +697,7 @@ export function FactorLibraryPage({
                       rowKey="name"
                       dataSource={data?.categories}
                       loading={library.loading}
-                      scroll={{ x: 1130, y: factorTableY }}
+                      scroll={{ x: 1130 }}
                       pagination={false}
                       columns={[
                         {

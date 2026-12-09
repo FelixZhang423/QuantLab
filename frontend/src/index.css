@@ -193,7 +193,7 @@ body { margin: 0; min-width: 1180px; min-height: 100vh; }
 
 .result-metrics-row {
   display: grid;
-  grid-template-columns: repeat(9, minmax(130px, 1fr));
+  grid-template-columns: repeat(7, minmax(130px, 1fr));
   gap: 12px;
   overflow-x: auto;
   padding-bottom: 4px;
