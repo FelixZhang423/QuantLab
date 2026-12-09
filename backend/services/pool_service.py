@@ -347,40 +347,39 @@ def create_pool(request: PoolCreateRequest) -> Dict[str, Any]:
         "min_listed_days": request.min_listed_days,
     }
     matched = _filtered_universe(live, **filters, as_of=end.isoformat())
-    if not matched:
-        raise make_error(status_code=422, detail="没有股票匹配当前筛选条件")
 
-    # 预览表格手动勾选：只接受当前筛选结果中的代码。
+    # 已选/手动选择：选中集合就是建池集合，筛选条件只用于浏览候选。
     # None = 未手动选择（沿用全部匹配股票）；空列表 = 显式一只都没选，必须报错。
     selection_mode = "all"
     selection_requested: Optional[set[str]] = None
     selected = matched
+    warnings: List[str] = []
     if request.selected_codes is not None:
         selection_mode = "manual"
         if not any(str(value).strip() for value in request.selected_codes):
             raise make_error(status_code=422, detail="请至少勾选一只股票")
-        selection_requested = {
-            code
-            for code in (normalize_code(value) for value in request.selected_codes)
-            if code
-        }
-        if not selection_requested:
+        ordered_codes: List[str] = []
+        seen: set[str] = set()
+        for value in request.selected_codes:
+            code = normalize_code(value)
+            if code and code not in seen:
+                seen.add(code)
+                ordered_codes.append(code)
+        if not ordered_codes:
             raise make_error(status_code=422, detail="勾选的股票代码无效")
-        selected = [item for item in matched if item["code"] in selection_requested]
+        selection_requested = seen
+        universe_by_code = {item["code"]: item for item in live.data}
+        selected = [universe_by_code[code] for code in ordered_codes if code in universe_by_code]
+        stale = selection_requested - set(universe_by_code)
+        if stale:
+            warnings.append(f"{len(stale)} 只股票不在公司库股票列表中，已忽略")
         if not selected:
             raise make_error(
                 status_code=422,
-                detail="勾选的股票都不在当前筛选结果中，请刷新预览后重试",
+                detail="所选股票都不在公司库股票列表中，请刷新候选列表后重试",
             )
-
-    warnings: List[str] = []
-    if selection_mode == "manual" and selection_requested is not None:
-        matched_codes = {item["code"] for item in matched}
-        stale = selection_requested - matched_codes
-        if stale:
-            warnings.append(
-                f"{len(stale)} 只已勾选股票不在当前筛选结果中，已忽略（请刷新预览后重试）"
-            )
+    elif not matched:
+        raise make_error(status_code=422, detail="没有股票匹配当前筛选条件")
     if request.top_n is not None and len(selected) < request.top_n:
         warnings.append(
             f"本次候选 {len(selected)} 只，少于 TopN {request.top_n}；"

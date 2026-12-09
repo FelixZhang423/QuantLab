@@ -455,13 +455,43 @@ def test_create_pool_uses_manual_selected_codes(master, monkeypatch):
     )
 
     payload = captured["payload"]
-    assert payload["codes"] == ["600000", "688981"]  # 只保留当前筛选结果中的勾选股票
+    assert payload["codes"] == ["600000", "688981"]  # 已选股票中的有效代码全部保留
     assert payload["provenance"]["selection_mode"] == "manual"
     assert payload["provenance"]["selected_total"] == 2
     assert response["request_summary"]["selection_mode"] == "manual"
     assert response["request_summary"]["selected_total"] == 2
-    assert any("不在当前筛选结果" in item for item in response["warnings"])
+    assert any("不在公司库股票列表" in item for item in response["warnings"])
     assert not any("本地主缓存" in item for item in response["warnings"])
+
+
+def test_create_pool_manual_selection_is_not_limited_to_current_filters(master, monkeypatch):
+    """已选股票可以保留切换筛选前加入的股票，建池以已选集合为准。"""
+    _stub_universe(monkeypatch)
+    captured = {}
+    _patch_job_deps(monkeypatch, "create_platform_job",
+        lambda jobs_root, operation, payload: (
+            captured.setdefault("payload", payload),
+            _make_job_dir(jobs_root),
+        )[1],
+    )
+    _patch_job_deps(monkeypatch, "spawn_platform_job", lambda job_dir: None)
+
+    response = pool_service.create_pool(
+        PoolCreateRequest(
+            name="manual_mixed",
+            selection_start="2024-01-01",
+            selection_end="2024-06-30",
+            industries=["银行"],
+            selected_codes=["600000", "688981"],  # 688981 不属于银行筛选
+        )
+    )
+
+    payload = captured["payload"]
+    assert payload["codes"] == ["600000", "688981"]
+    assert payload["provenance"]["matched_total"] == 2
+    assert payload["provenance"]["selection_mode"] == "manual"
+    assert payload["provenance"]["selected_total"] == 2
+    assert response["warnings"] == []
 
 
 def test_create_pool_rejects_empty_or_unknown_manual_selection(master, monkeypatch):
@@ -489,7 +519,7 @@ def test_create_pool_rejects_empty_or_unknown_manual_selection(master, monkeypat
             )
         )
     assert excinfo.value.status_code == 422
-    assert "都不在当前筛选结果" in excinfo.value.detail
+    assert "都不在公司库股票列表" in excinfo.value.detail
 
 
 def _make_job_dir(root: Path) -> Path:

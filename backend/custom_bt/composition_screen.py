@@ -10,12 +10,17 @@
 """
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from typing import Any, Iterable, TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
 from custom_bt.market_state import analyze_market_state
+from custom_bt.portfolio_selection import (
+    select_ranked_codes,
+    selection_capacity,
+    validate_selection_config,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查，避免与 factor_composition 循环导入
     from custom_bt.factor_composition import SelectedComponent
@@ -84,6 +89,11 @@ def build_latest_screen(
     max_weight_per_stock: float = 0.03,
     row_limit: int | None = None,
     signal_date: Any | None = None,
+    selection_mode: str = "top_n",
+    selection_quantile: float = 0.1,
+    alpha_threshold: float = 0.5,
+    buffer_ratio: float = 0.2,
+    existing_holdings: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """生成组合选股清单。
 
@@ -91,11 +101,18 @@ def build_latest_screen(
     显式指定时用该日收盘信号 + 面板中的下一交易日行情复算可买状态，
     供「刷新选股清单」在数据更新后重算历史信号日。
 
+    ``selection_mode`` 与回测共用 ``portfolio_selection`` 的规则：
+    ``top_n`` / ``industry_neutral`` / ``buffer`` / ``quantile`` / ``threshold``。
+    缓冲带模式需要 ``existing_holdings`` 表示调仓前持仓。
+
     返回字典中 ``rows`` 带单因子贡献，默认包含全部排名行；显式传
     ``row_limit`` 时受其限制，但仍会覆盖全部选中行——停牌/涨停会让选中
     向下补位，可能远低于 top_k。``flat_rows`` 是全市场的扁平记录，供落盘
     CSV 使用。
     """
+    validate_selection_config(
+        selection_mode, int(top_k), selection_quantile, alpha_threshold, buffer_ratio
+    )
     if int(top_k) < 1:
         raise ValueError("top_k must be positive")
     if not 0 < float(max_weight_per_stock) <= 1:
@@ -129,20 +146,37 @@ def build_latest_screen(
     next_date = later_dates[0] if later_dates else None
     signal_rows = data[data["date"] == signal_date].set_index("code")
     next_rows = data[data["date"] == next_date].set_index("code") if next_date is not None else pd.DataFrame()
+    industries = None
+    if selection_mode == "industry_neutral":
+        if "industry" not in data.columns:
+            raise ValueError("industry_neutral selection requires an industry column in the panel")
+        industries = {
+            str(code): value for code, value in signal_rows["industry"].items()
+        }
+    ordered = select_ranked_codes(
+        current.set_index("code")["alpha"],
+        mode=selection_mode,
+        top_k=int(top_k),
+        quantile=float(selection_quantile),
+        threshold=float(alpha_threshold),
+        buffer_ratio=float(buffer_ratio),
+        existing=existing_holdings or (),
+        industries=industries,
+    )
+    capacity = selection_capacity(selection_mode, int(top_k), len(ordered))
+    intended_set = set(ordered[:capacity])
     if next_date is None:
-        # 没有下一交易日时按排名选 top_k，执行层留待下一交易日开盘校验。
-        selected_flags = (current["rank"] <= int(top_k)).tolist()
+        selected_set = intended_set
     else:
-        selected_flags = []
-        selected_total = 0
-        for code in current["code"].tolist():
+        selected_set: set[str] = set()
+        for code in ordered:
+            if len(selected_set) >= capacity:
+                break
             buyable, _reason = _execution_status(code, next_date, next_rows)
-            take = bool(buyable) and selected_total < int(top_k)
-            selected_flags.append(take)
-            if take:
-                selected_total += 1
-
-    selected_count = int(sum(selected_flags))
+            if buyable:
+                selected_set.add(code)
+    selected_flags = [code in selected_set for code in current["code"].tolist()]
+    selected_count = len(selected_set)
     planned_weight = min(1.0 / max(selected_count, 1), float(max_weight_per_stock)) if selected_count else 0.0
 
     z_by_factor: list[pd.Series] = []
@@ -170,7 +204,7 @@ def build_latest_screen(
         code = str(record.code)
         rank = int(record.rank)
         selected = bool(selected_flags[rank - 1])
-        rank_selected = rank <= int(top_k)
+        rank_selected = code in intended_set
         buyable, blocked_reason = _execution_status(code, next_date, next_rows)
         if next_date is None:
             status = "pending_next_open" if selected else "not_selected"
@@ -241,6 +275,10 @@ def build_latest_screen(
         "total_ranked": int(len(current)),
         "selected_count": selected_count,
         "buyable_count": buyable_count,
+        "selection_mode": selection_mode,
+        "selection_quantile": float(selection_quantile),
+        "alpha_threshold": float(alpha_threshold),
+        "buffer_ratio": float(buffer_ratio),
         "factors": factors,
         "rows": rows,
         "flat_rows": flat_rows,

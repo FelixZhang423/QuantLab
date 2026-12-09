@@ -31,6 +31,11 @@ export type FactorCompositionRequest = {
   slippage?: number;
   min_cost?: number;
   max_weight_per_stock?: number;
+  /** top_n / industry_neutral / buffer / quantile / threshold */
+  selection_mode?: string;
+  selection_quantile?: number;
+  alpha_threshold?: number;
+  buffer_ratio?: number;
 };
 
 export type FactorCompositionResponse = {
@@ -79,6 +84,10 @@ export type CompositionScreenSummary = {
   selected_count?: number | null;
   buyable_count?: number | null;
   planned_weight_per_stock?: number | null;
+  selection_mode?: string | null;
+  selection_quantile?: number | null;
+  alpha_threshold?: number | null;
+  buffer_ratio?: number | null;
 };
 
 export type CompositionSizeEntry = {
@@ -241,6 +250,7 @@ export type CompositionSummary = {
   created_at: string | null;
   /** 历史产物兼容字段：新组合恒为 "equal" */
   weight_method?: string | null;
+  selection_mode?: string | null;
   candidate_count: number | null;
   selected_count: number | null;
   completed_sizes: number[];

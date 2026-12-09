@@ -132,7 +132,30 @@ def test_create_composition_dispatches_equal_weight_payload(composition_env):
     assert payload["max_factors"] == 1
     assert payload["backtest_config"]["start_date"] == "2024-01-01"
     assert payload["backtest_config"]["end_date"] == "2024-01-31"
+    assert payload["backtest_config"]["selection_mode"] == "top_n"
+    assert payload["backtest_config"]["selection_quantile"] == 0.1
+    assert payload["backtest_config"]["alpha_threshold"] == 0.5
+    assert payload["backtest_config"]["buffer_ratio"] == 0.2
     assert payload["factor_run_dirs"] == []
+
+
+def test_create_composition_dispatches_selection_mode(composition_env):
+    response = composition_service.create_factor_composition(
+        _request(
+            selection_mode="buffer",
+            selection_quantile=0.2,
+            alpha_threshold=1.0,
+            buffer_ratio=0.5,
+        )
+    )
+
+    job_dir = composition_env["jobs_root"] / response["job_id"]
+    payload = json.loads((job_dir / "platform_job.json").read_text(encoding="utf-8"))["payload"]
+    config = payload["backtest_config"]
+    assert config["selection_mode"] == "buffer"
+    assert config["selection_quantile"] == 0.2
+    assert config["alpha_threshold"] == 1.0
+    assert config["buffer_ratio"] == 0.5
 
 
 @pytest.mark.parametrize(
@@ -144,6 +167,10 @@ def test_create_composition_dispatches_equal_weight_payload(composition_env):
         ({"sweep_sizes": [1, 2]}, "sweep_sizes"),
         ({"library_factor_ids": [1, 2], "max_factors": 1}, "max_factors"),
         ({"library_factor_ids": [999]}, "必须全部已入库"),
+        ({"selection_mode": "unknown"}, "selection_mode"),
+        ({"selection_quantile": 0}, "selection_quantile"),
+        ({"alpha_threshold": float("nan")}, "alpha_threshold"),
+        ({"buffer_ratio": -0.1}, "buffer_ratio"),
     ],
 )
 def test_create_composition_rejects_invalid_requests(composition_env, overrides, expected):
@@ -281,6 +308,37 @@ def test_get_composition_and_screen(composition_env, monkeypatch):
     listing = composition_service.get_factor_compositions("pool_a")
     assert listing["total"] == 1
     assert listing["compositions"][0]["composition_id"] == "comp_1"
+    assert listing["compositions"][0]["selection_mode"] == "top_n"
+
+
+def test_refresh_composition_screen_honors_saved_selection_mode(composition_env, monkeypatch):
+    composition_dir = _write_composition_result(composition_env["results_root"])
+    manifest_path = composition_dir / "composition_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["backtest_config"] = {
+        "top_k": 2,
+        "max_weight_per_stock": 0.03,
+        "selection_mode": "quantile",
+        "selection_quantile": 0.5,
+        "alpha_threshold": 0.5,
+        "buffer_ratio": 0.2,
+    }
+    _write_json(manifest_path, manifest)
+    monkeypatch.setattr(
+        composition_service,
+        "_load_refresh_panel",
+        lambda *args, **kwargs: (_refresh_panel(), "local"),
+    )
+
+    response = composition_service.refresh_factor_composition_screen(
+        "comp_1",
+        FactorCompositionScreenRefreshRequest(
+            pool_id="pool_a", signal_date="2024-02-01", size=2
+        ),
+    )
+
+    assert response["screen"]["selection_mode"] == "quantile"
+    assert response["screen"]["selection_quantile"] == 0.5
 
 
 def test_get_screen_keeps_selected_rows_beyond_limit(composition_env, monkeypatch):

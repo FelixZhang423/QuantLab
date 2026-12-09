@@ -8,6 +8,11 @@ import numpy as np
 import pandas as pd
 
 from custom_bt.metrics import annual_metrics, performance_summary
+from custom_bt.portfolio_selection import (
+    select_ranked_codes,
+    selection_capacity,
+    validate_selection_config,
+)
 
 
 @dataclass
@@ -26,6 +31,10 @@ class BacktestConfig:
     slippage: float = 0.001
     min_cost: float = 5.0
     max_weight_per_stock: float = 0.03
+    selection_mode: str = "top_n"
+    selection_quantile: float = 0.1
+    alpha_threshold: float = 0.5
+    buffer_ratio: float = 0.2
     exclude_limit_up_buy: bool = True
     exclude_limit_down_sell: bool = True
 
@@ -101,6 +110,13 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
         raise ValueError("initial_cash must be positive and slippage must be below 1")
     if config.top_k < 1 or not 0 < config.max_weight_per_stock <= 1:
         raise ValueError("top_k must be positive and max_weight_per_stock must be in (0, 1]")
+    validate_selection_config(
+        config.selection_mode,
+        config.top_k,
+        config.selection_quantile,
+        config.alpha_threshold,
+        config.buffer_ratio,
+    )
     data = panel.copy()
     equal_weight = alpha is None
     scores = panel[["date", "code"]].assign(alpha=0.0) if equal_weight else alpha.copy()
@@ -139,9 +155,34 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
         if date in rebalance_dates and signal_date is not None and signal_date in alpha_by_date:
             next_panel = today
             ranked = alpha_by_date[signal_date]
-            raw_scores = ranked if equal_weight else ranked.dropna().sort_values(ascending=False)
             candidates = []
-            for code in raw_scores.index:
+            if equal_weight:
+                ordered = [str(code) for code in ranked.index]
+                capacity = len(ordered)
+            else:
+                industries = None
+                if config.selection_mode == "industry_neutral":
+                    if "industry" not in next_panel.columns:
+                        raise ValueError(
+                            "industry_neutral selection requires an industry column in the panel"
+                        )
+                    industries = {
+                        str(code): value for code, value in next_panel["industry"].items()
+                    }
+                ordered = select_ranked_codes(
+                    ranked,
+                    mode=config.selection_mode,
+                    top_k=config.top_k,
+                    quantile=config.selection_quantile,
+                    threshold=config.alpha_threshold,
+                    buffer_ratio=config.buffer_ratio,
+                    existing=holdings.keys(),
+                    industries=industries,
+                )
+                capacity = selection_capacity(
+                    config.selection_mode, config.top_k, len(ordered)
+                )
+            for code in ordered:
                 if code not in next_panel.index:
                     continue
                 row = next_panel.loc[code]
@@ -150,7 +191,7 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 if config.exclude_limit_up_buy and row.get("if_up", 0) == 1 and code not in holdings:
                     continue
                 candidates.append(code)
-                if not equal_weight and len(candidates) >= config.top_k:
+                if len(candidates) >= capacity:
                     break
 
             account_before = cash + sum(

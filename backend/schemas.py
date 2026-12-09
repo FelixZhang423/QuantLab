@@ -112,6 +112,11 @@ class FactorCompositionRequest(BaseModel):
     slippage: float = 0.001
     min_cost: float = 5.0
     max_weight_per_stock: float = 0.03
+    # top_n / industry_neutral / buffer / quantile / threshold
+    selection_mode: str = "top_n"
+    selection_quantile: float = 0.1
+    alpha_threshold: float = 0.5
+    buffer_ratio: float = 0.2
 
 
 class FactorCompositionScreenRefreshRequest(BaseModel):

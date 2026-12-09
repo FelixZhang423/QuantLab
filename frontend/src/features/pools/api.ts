@@ -10,7 +10,7 @@ export type PoolProvenance = {
   filters?: Record<string, unknown>;
   universe_total?: number;
   matched_total?: number;
-  /** all = 使用全部匹配候选；manual = 预览表格手动勾选 */
+  /** all = 使用全部匹配候选；manual = 已选预览手动选择 */
   selection_mode?: string;
   selected_total?: number;
 };
@@ -30,7 +30,7 @@ export type PoolCreateRequest = {
   min_coverage?: number;
   exclude_suspended?: boolean;
   overwrite?: boolean;
-  /** 预览表格手动勾选的代码；省略 = 使用全部匹配候选 */
+  /** 已选预览中的代码；省略 = 使用全部匹配候选 */
   selected_codes?: string[];
 };
 

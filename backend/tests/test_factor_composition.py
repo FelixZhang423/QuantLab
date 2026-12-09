@@ -435,6 +435,119 @@ class FactorCompositionTests(unittest.TestCase):
         self.assertEqual(screen["rows"][0]["rank"], 1)
         self.assertEqual(screen["rows"][-1]["rank"], 205)
 
+    def test_ensure_industry_column_fills_unmapped_codes(self):
+        from custom_bt.factor_composition import ensure_industry_column
+
+        panel = pd.DataFrame({"code": ["000001", "000002"]})
+        result = ensure_industry_column(panel, {"000001": "银行"})
+
+        self.assertEqual(result["industry"].tolist(), ["银行", "未分类"])
+
+    def test_latest_screen_industry_neutral_spreads_selection(self):
+        from custom_bt.composition_screen import build_latest_screen
+
+        panel = pd.DataFrame(
+            [
+                {"date": "2024-01-02", "code": "000001", "industry": "银行", "open": 10.0, "Ifsuspend": 0, "if_up": 0},
+                {"date": "2024-01-02", "code": "000002", "industry": "银行", "open": 20.0, "Ifsuspend": 0, "if_up": 0},
+                {"date": "2024-01-02", "code": "000003", "industry": "半导体", "open": 30.0, "Ifsuspend": 0, "if_up": 0},
+                {"date": "2024-01-03", "code": "000001", "industry": "银行", "open": 10.5, "Ifsuspend": 0, "if_up": 0},
+                {"date": "2024-01-03", "code": "000002", "industry": "银行", "open": 20.5, "Ifsuspend": 0, "if_up": 0},
+                {"date": "2024-01-03", "code": "000003", "industry": "半导体", "open": 30.5, "Ifsuspend": 0, "if_up": 0},
+            ]
+        )
+        composite = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2024-01-02"] * 3),
+                "code": ["000001", "000002", "000003"],
+                "alpha": [3.0, 2.0, 1.0],
+            }
+        )
+        candidate = CompositionCandidate("f1", "close", "close", "close", "pool_a", None, {}, {})
+
+        screen = build_latest_screen(
+            composite,
+            [SelectedComponent(candidate, composite, composite, 1.0)],
+            panel,
+            top_k=2,
+            selection_mode="industry_neutral",
+        )
+
+        selected = [row["code"] for row in screen["rows"] if row["selected"]]
+        self.assertEqual(selected, ["000001", "000003"])
+        self.assertEqual(screen["selection_mode"], "industry_neutral")
+
+    def test_latest_screen_quantile_and_threshold_selection(self):
+        from custom_bt.composition_screen import build_latest_screen
+
+        codes = ["000001", "000002", "000003", "000004"]
+        panel = pd.DataFrame(
+            [
+                {"date": date, "code": code, "open": 10.0, "Ifsuspend": 0, "if_up": 0}
+                for date in ("2024-01-02", "2024-01-03")
+                for code in codes
+            ]
+        )
+        composite = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2024-01-02"] * 4),
+                "code": codes,
+                "alpha": [4.0, 3.0, 2.0, 1.0],
+            }
+        )
+        candidate = CompositionCandidate("f1", "close", "close", "close", "pool_a", None, {}, {})
+        components = [SelectedComponent(candidate, composite, composite, 1.0)]
+
+        quantile = build_latest_screen(
+            composite, components, panel, top_k=1, selection_mode="quantile", selection_quantile=0.5
+        )
+        threshold = build_latest_screen(
+            composite, components, panel, top_k=1, selection_mode="threshold", alpha_threshold=2.5
+        )
+
+        self.assertEqual(
+            [row["code"] for row in quantile["rows"] if row["selected"]],
+            ["000001", "000002"],
+        )
+        self.assertEqual(
+            [row["code"] for row in threshold["rows"] if row["selected"]],
+            ["000001", "000002"],
+        )
+
+    def test_latest_screen_buffer_keeps_existing_holding_within_buffer(self):
+        from custom_bt.composition_screen import build_latest_screen
+
+        codes = ["000001", "000002", "000003"]
+        panel = pd.DataFrame(
+            [
+                {"date": date, "code": code, "open": 10.0, "Ifsuspend": 0, "if_up": 0}
+                for date in ("2024-01-02", "2024-01-03")
+                for code in codes
+            ]
+        )
+        composite = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2024-01-02"] * 3),
+                "code": codes,
+                "alpha": [2.0, 3.0, 1.0],
+            }
+        )
+        candidate = CompositionCandidate("f1", "close", "close", "close", "pool_a", None, {}, {})
+
+        screen = build_latest_screen(
+            composite,
+            [SelectedComponent(candidate, composite, composite, 1.0)],
+            panel,
+            top_k=1,
+            selection_mode="buffer",
+            buffer_ratio=1.0,
+            existing_holdings=["000001"],
+        )
+
+        selected = [row["code"] for row in screen["rows"] if row["selected"]]
+        self.assertEqual(selected, ["000001"])
+        self.assertEqual(screen["buffer_ratio"], 1.0)
+
     def test_latest_screen_rejects_explicit_signal_date_without_scores(self):
         from custom_bt.composition_screen import build_latest_screen
 
@@ -743,6 +856,85 @@ class FactorCompositionTests(unittest.TestCase):
             runs = list_runs(root / "outputs" / "saved_backtests")
             self.assertEqual({run["result_type"] for run in runs}, {"composite"})
             self.assertEqual(len(runs), 2)
+
+    def test_compose_factors_industry_neutral_propagates_to_backtest_and_screen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "daily.parquet"
+            _toy_panel().to_parquet(source, index=False)
+            write_company_fixture(source, root / "snapshots", fields=["ma5"], chunksize=16, overwrite=True)
+            pool_manifest = fixture_pool(
+                root / "snapshots",
+                root / "pools",
+                name="toy",
+                selection_start="2024-01-01",
+                selection_end="2024-01-08",
+                top_n=4,
+                min_coverage=1.0,
+            )
+            run_dir = root / "factor_runs" / "run_a"
+            run_dir.mkdir(parents=True)
+            (run_dir / "factor_run.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": "run_a",
+                        "pool_id": pool_manifest["pool_id"],
+                        "data_source": "clickhouse",
+                        "snapshot_id": pool_manifest["snapshot_id"],
+                        "source_signature": pool_manifest["source_signature"],
+                        "accepted_count": 2,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            accepted = [
+                {"factor_id": "f1", "accepted": True, "expression": "close", "score": 1.0, "ic": 0.08, "coverage": 1.0},
+                {"factor_id": "f2", "accepted": True, "expression": "ma5", "score": 0.8, "ic": 0.04, "coverage": 1.0},
+            ]
+            (run_dir / "confirmed_factors.jsonl").write_text(
+                "\n".join(json.dumps(row) for row in accepted),
+                encoding="utf-8",
+            )
+            publish_confirmed(run_dir)
+            industries = {
+                "000001": "银行", "000002": "银行", "000003": "半导体", "000004": "半导体",
+            }
+
+            with patch(
+                "custom_bt.factor_composition.company_source.industry_by_code",
+                return_value=industries,
+            ):
+                result = compose_factors(
+                    snapshot_root=root / "snapshots",
+                    pools_root=root / "pools",
+                    pool_id=pool_manifest["pool_id"],
+                    factor_run_dirs=[run_dir],
+                    outputs_root=root / "outputs" / "saved_backtests",
+                    backtest_config={
+                        "start_date": "2024-01-01",
+                        "end_date": "2024-01-08",
+                        "top_k": 2,
+                        "initial_cash": 1_000_000.0,
+                        "selection_mode": "industry_neutral",
+                    },
+                    selection_metric="score",
+                    min_score=0.0,
+                    mutual_ic_threshold=0.99,
+                    target_horizon=1,
+                    min_marginal_ic_improvement=-1.0,
+                    sweep_sizes=[2],
+                    max_factors=2,
+                )
+
+            self.assertEqual(result["completed_sizes"], [2])
+            manifest = json.loads(Path(result["manifest_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(manifest["backtest_config"]["selection_mode"], "industry_neutral")
+            screen = json.loads(
+                (Path(result["output_dirs"][0]) / "latest_screen.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(screen["selection_mode"], "industry_neutral")
+            selected = [row["code"] for row in screen["rows"] if row["selected"]]
+            self.assertLessEqual(len(selected), 2)
 
     def test_compose_factors_can_rank_candidates_by_saved_single_factor_backtest_metrics(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Descriptions, Divider, Drawer, Empty, Flex, Form, Input, InputNumber, message, Modal, Popconfirm, Progress, Row, Select, Skeleton, Space, Spin, Statistic, Steps, Switch, Table, Tag, Tooltip, Typography,
+  Alert, Button, Card, Col, Collapse, DatePicker, Descriptions, Divider, Drawer, Empty, Flex, Form, Input, InputNumber, message, Popconfirm, Row, Select, Skeleton, Space, Spin, Statistic, Switch, Table, Tag, Typography,
 } from "antd";
-import type { TableColumnsType, TableProps } from "antd";
-import { CopyOutlined, DeleteOutlined, ExperimentOutlined, FilterOutlined, LoadingOutlined, PlusOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined, TeamOutlined } from "@ant-design/icons";
+import type { TableColumnsType } from "antd";
+import { CopyOutlined, DeleteOutlined, FilterOutlined, PlusOutlined, ReloadOutlined, ShoppingCartOutlined, TeamOutlined, UnorderedListOutlined } from "@ant-design/icons";
 const { Text } = Typography;
 import dayjs from "dayjs";
 import { CATEGORY_META, FACTOR_CATEGORIES, classifyFactor, type FactorCategoryKey } from "../../shared/domain/factorCategories";
@@ -33,7 +33,6 @@ type PoolFormValues = {
   sectors?: string[];
   listedStates?: string[];
   q?: string;
-  topN?: number | null;
   minListedDays?: number;
   minCoverage?: number;
   excludeSuspended?: boolean;
@@ -93,10 +92,11 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewTick, setPreviewTick] = useState(0);
-  // 预览表格勾选：allCodes 是当前筛选下的全部代码（跨页全选/反选用），
-  // selectedCodes 是用户当前勾选的代码；筛选条件变化后重置为全选。
+  // 已选预览：selectedCodes 保存已加入的代码（跨页、跨筛选保留）；
+  // allCodes 是当前筛选下的全部代码，用于「全选 / 反选」。
   const [allCodes, setAllCodes] = useState<string[]>([]);
   const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [selectedStocks, setSelectedStocks] = useState<Record<string, UniverseStock>>({});
   const [codesLoading, setCodesLoading] = useState(false);
   const [codesError, setCodesError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -167,13 +167,12 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
     return () => { alive = false; };
   }, [debounced, page, pageSize, previewTick]);
 
-  // 当前筛选下的全部代码：用于跨页全选/反选。筛选变化后默认全选。
+  // 当前筛选下的全部代码：用于「全选 / 反选」，不再重置已选股票。
   useEffect(() => {
     let alive = true;
     setCodesLoading(true);
     setCodesError(null);
     setAllCodes([]);
-    setSelectedCodes([]);
     api.universeCodes({
       industries: debounced.industries,
       exchanges: debounced.exchanges,
@@ -187,33 +186,66 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
       .then((data) => {
         if (!alive) return;
         setAllCodes(data.codes);
-        setSelectedCodes(data.codes);
         setCodesLoading(false);
       })
       .catch((err: unknown) => {
         if (!alive) return;
         setAllCodes([]);
-        setSelectedCodes([]);
         setCodesError(err instanceof Error ? err.message : String(err));
         setCodesLoading(false);
       });
     return () => { alive = false; };
   }, [debounced]);
 
-  const codeSet = useMemo(() => new Set(allCodes), [allCodes]);
-  const selectedList = useMemo(
-    () => selectedCodes.filter((code) => codeSet.has(code)),
-    [selectedCodes, codeSet],
-  );
-  const selectedSet = useMemo(() => new Set(selectedList), [selectedList]);
-  const pageSelectable = preview?.items ?? [];
-  const pageSelectedCount = pageSelectable.filter((item) => selectedSet.has(item.code)).length;
-  const pagePartial = pageSelectedCount > 0 && pageSelectedCount < pageSelectable.length;
+  // 记住浏览过的股票信息，已选预览里可以显示名称/行业（跨页保留）。
+  useEffect(() => {
+    if (!preview?.items.length) return;
+    setSelectedStocks((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of preview.items) {
+        if (!next[item.code]) {
+          next[item.code] = item;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [preview]);
 
-  const selectAll = () => setSelectedCodes(allCodes);
+  const selectedSet = useMemo(() => new Set(selectedCodes), [selectedCodes]);
+  const pageSelectable = preview?.items ?? [];
+
+  const addStock = (item: UniverseStock) => {
+    setSelectedStocks((prev) => ({ ...prev, [item.code]: item }));
+    setSelectedCodes((prev) => (prev.includes(item.code) ? prev : [...prev, item.code]));
+  };
+  const removeStock = (code: string) => {
+    setSelectedCodes((prev) => prev.filter((item) => item !== code));
+  };
+  const addCodes = (codes: string[]) => {
+    setSelectedCodes((prev) => {
+      const seen = new Set(prev);
+      const next = [...prev];
+      for (const code of codes) {
+        if (!seen.has(code)) {
+          seen.add(code);
+          next.push(code);
+        }
+      }
+      return next;
+    });
+  };
+  const addPage = () => addCodes(pageSelectable.map((item) => item.code));
+  const selectAll = () => addCodes(allCodes);
   const invertSelection = () => {
-    const current = new Set(selectedList);
-    setSelectedCodes(allCodes.filter((code) => !current.has(code)));
+    setSelectedCodes((prev) => {
+      const filterSet = new Set(allCodes);
+      const selectedInFilter = new Set(prev.filter((code) => filterSet.has(code)));
+      const outside = prev.filter((code) => !filterSet.has(code));
+      // 当前筛选内反选；其他筛选下已选的股票保持不变。
+      return [...outside, ...allCodes.filter((code) => !selectedInFilter.has(code))];
+    });
   };
   const clearSelection = () => setSelectedCodes([]);
 
@@ -235,18 +267,17 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
       sectors: list(filters.sectors),
       listedStates: list(filters.listed_states),
       q: typeof filters.q === "string" ? filters.q : "",
-      topN: openPool.top_n ?? undefined,
       minListedDays: openPool.min_listed_days,
       minCoverage: openPool.min_coverage,
       excludeSuspended: openPool.exclude_suspended,
       overwrite: false,
     });
+    const codes = poolDetail.data?.codes ?? [];
+    setSelectedCodes(codes);
     setOpenPool(null);
     setPage(1);
     message.info(
-      openPool.provenance
-        ? "已按该池的筛选条件回填左侧表单，修改名称后即可创建新池"
-        : "该池没有筛选来源信息，已回填名称、窗口与参数",
+      `${openPool.provenance ? "已按该池的筛选条件回填左侧表单" : "已回填名称、窗口与参数"}，并把 ${codes.length} 只股票加入已选预览`,
     );
   };
 
@@ -286,21 +317,11 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
       message.error("请选择筛选窗口");
       return;
     }
-    if (filtersPending) {
-      message.error("筛选条件正在更新，请稍候");
+    if (selectedCodes.length === 0) {
+      message.error("已选预览为空，请先从候选列表加入股票");
       return;
     }
-    if (codesLoading) {
-      message.error("正在加载全部候选代码，请稍候");
-      return;
-    }
-    if (selectedList.length === 0) {
-      message.error("请至少勾选一只股票（可点击「全选」）");
-      return;
-    }
-    // 全选时省略 selected_codes，后端按“全部匹配候选”处理；
-    // 部分勾选时只把勾中的代码交给建池任务。
-    const allSelected = selectedList.length === allCodes.length;
+    // 已选股票就是建池集合；筛选条件只作为来源记录，切换筛选后加入的股票也会保留。
     const payload: PoolCreateRequest = {
       name: String(values.name ?? "").trim(),
       selection_start: range[0].format("YYYY-MM-DD"),
@@ -312,11 +333,11 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
       listed_states: values.listedStates ?? [],
       q: (values.q ?? "").trim(),
       min_listed_days: values.minListedDays ?? 0,
-      top_n: values.topN ?? null,
+      top_n: null,
       min_coverage: values.minCoverage ?? 0.9,
       exclude_suspended: values.excludeSuspended ?? true,
       overwrite: values.overwrite ?? false,
-      selected_codes: allSelected ? undefined : selectedList,
+      selected_codes: selectedCodes,
     };
     setSubmitting(true);
     setWarnings([]);
@@ -357,9 +378,8 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
   );
 
   const filtersDisabled = !optionsApi.data;
-  const createDisabled = filtersDisabled || !!previewError || polling
-    || filtersPending || codesLoading || !!codesError || selectedList.length === 0
-    || (!!preview && preview.matched_total === 0);
+  const selectAllDisabled = filtersPending || codesLoading || allCodes.length === 0;
+  const createDisabled = filtersDisabled || !!previewError || polling || selectedCodes.length === 0;
 
   const previewColumns: TableColumnsType<UniverseStock> = [
     { title: "代码", dataIndex: "code", width: 84, render: (v) => <Text code>{v}</Text> },
@@ -377,14 +397,35 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
         </Space>
       ),
     },
+    {
+      title: "选择", key: "select", width: 104, align: "center", fixed: "right",
+      render: (_, row) => (selectedSet.has(row.code)
+        ? (
+          <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeStock(row.code)}>
+            移出
+          </Button>
+        )
+        : (
+          <Button size="small" type="primary" ghost icon={<ShoppingCartOutlined />} onClick={() => addStock(row)}>
+            加入
+          </Button>
+        )),
+    },
   ];
 
-  const previewRowSelection: NonNullable<TableProps<UniverseStock>["rowSelection"]> = {
-    selectedRowKeys: selectedList,
-    // 翻页后保留其他页勾选的代码
-    preserveSelectedRowKeys: true,
-    onChange: (keys) => setSelectedCodes(keys.map(String)),
-  };
+  const selectedColumns: TableColumnsType<{ code: string; stock?: UniverseStock }> = [
+    { title: "代码", dataIndex: "code", width: 92, render: (value: string) => <Text code>{value}</Text> },
+    { title: "名称", key: "name", width: 120, render: (_, row) => row.stock?.name || "—" },
+    { title: "行业", key: "industry", width: 120, render: (_, row) => row.stock?.industry || "—" },
+    {
+      title: "操作", key: "action", width: 84,
+      render: (_, row) => (
+        <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeStock(row.code)}>
+          移出
+        </Button>
+      ),
+    },
+  ];
 
   const columns: TableColumnsType<PoolInfo> = [
     { title: "池名称", dataIndex: "name", render: (v) => <Text strong>{v}</Text> },
@@ -422,7 +463,7 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
             />
           )}
           <Form form={form} layout="vertical" onFinish={submit} initialValues={{
-            name: "liquid_300", selection: [dayjs().subtract(1, "year"), dayjs()], topN: 300,
+            name: "liquid_300", selection: [dayjs().subtract(1, "year"), dayjs()],
             minListedDays: 250, minCoverage: 0.9, excludeSuspended: true, overwrite: false, q: "",
           }}>
             <Form.Item label="股票池名称" name="name" rules={[{ required: true, message: "请输入股票池名称" }]}>
@@ -455,7 +496,14 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
               <Input allowClear placeholder="如 600000 或 银行" />
             </Form.Item>
             <Row gutter={12}>
-              <Col span={12}><Form.Item label="入选股票数 TopN" name="topN" extra="作为上限；勾选不足此数时按实际数量建池" rules={[{ type: "number", min: 1, max: 5000, message: "范围 1–5000" }]}><InputNumber className="full-width" min={1} max={5000} /></Form.Item></Col>
+              <Col span={12}>
+                <Form.Item label="建池数量">
+                  <Space size={4}>
+                    <Text strong>{selectedCodes.length}</Text>
+                    <Text type="secondary">只（由已选股票决定）</Text>
+                  </Space>
+                </Form.Item>
+              </Col>
               <Col span={12}><Form.Item label="最低上市天数" name="minListedDays" rules={[{ type: "number", min: 1 }]}><InputNumber className="full-width" min={1} /></Form.Item></Col>
             </Row>
             <Row gutter={12}>
@@ -482,9 +530,9 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
             <Form.Item name="overwrite" valuePropName="checked" noStyle><Switch checkedChildren="覆盖已有同名池" unCheckedChildren="同名池已存在则报错" /></Form.Item>
             <Button
               size="large" block type="primary" htmlType="submit" loading={submitting}
-              disabled={createDisabled} icon={<PlayCircleOutlined />} className="pool-submit"
+              disabled={createDisabled} icon={<ShoppingCartOutlined />} className="pool-submit"
             >
-              创建股票池
+              {selectedCodes.length > 0 ? `创建股票池（已选 ${selectedCodes.length} 只）` : "还没有选择股票"}
             </Button>
           </Form>
           {warnings.length > 0 && (
@@ -513,7 +561,7 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
       <Col span={14}>
         <Space direction="vertical" size={16} className="full-width">
           <Card
-            title={<Space><FilterOutlined />筛选预览</Space>}
+            title={<Space><FilterOutlined />候选股票</Space>}
             extra={<Space>
               <Text type="secondary">基准日 {preview?.as_of ?? filters.as_of ?? "今天"}</Text>
               <Button size="small" icon={<ReloadOutlined />} onClick={() => setPreviewTick((value) => value + 1)}>刷新</Button>
@@ -531,40 +579,41 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
               <Space direction="vertical" size={12} className="full-width">
                 <Row gutter={12}>
                   <Col span={8}><Statistic title="匹配股票" value={preview.matched_total} suffix="只" /></Col>
-                  <Col span={8}><Statistic title="已勾选" value={selectedList.length} suffix="只" /></Col>
+                  <Col span={8}><Statistic title="已选" value={selectedCodes.length} suffix="只" /></Col>
                   <Col span={8}><Statistic title="当前页" value={preview.items.length} suffix="只" /></Col>
                 </Row>
                 <Flex justify="space-between" align="center" wrap gap={8}>
                   <Space size={6} wrap>
                     <Button
                       size="small" onClick={selectAll}
-                      disabled={codesLoading || allCodes.length === 0}
-                      title="全选当前筛选下全部股票（跨页）"
+                      disabled={selectAllDisabled}
+                      title="加入当前筛选下全部股票（跨页）"
                     >全选</Button>
                     <Button
                       size="small" onClick={invertSelection}
-                      disabled={codesLoading || allCodes.length === 0}
+                      disabled={selectAllDisabled}
                       title="在当前筛选的全部股票中反选（跨页）"
                     >反选</Button>
-                    <Button size="small" onClick={clearSelection} disabled={selectedList.length === 0}>清空</Button>
+                    <Button
+                      size="small" icon={<PlusOutlined />} onClick={addPage}
+                      disabled={filtersPending || previewLoading || pageSelectable.length === 0}
+                    >加入本页</Button>
+                    <Button size="small" danger onClick={clearSelection} disabled={selectedCodes.length === 0}>清空已选</Button>
                     {codesLoading && <Spin size="small" />}
-                    {pagePartial && (
-                      <Tag color="processing">本页部分勾选 {pageSelectedCount}/{pageSelectable.length}</Tag>
-                    )}
                   </Space>
                   <Text type="secondary">
-                    已选 <Text strong>{selectedList.length}</Text> / 匹配 {preview.matched_total} 只
+                    已选 <Text strong>{selectedCodes.length}</Text> 只 / 当前筛选 {preview.matched_total} 只
                   </Text>
                 </Flex>
                 {codesError && !previewError && (
                   <Alert
                     type="error" showIcon
-                    message="无法加载全部候选代码，暂时不能建池"
+                    message="无法加载全部候选代码，暂时不能使用「全选 / 反选」"
                     description={codesError}
                   />
                 )}
                 {preview.matched_total === 0 && (
-                  <Alert type="error" showIcon message="当前筛选没有匹配的股票，请放宽条件" />
+                  <Alert type="warning" showIcon message="当前筛选没有匹配的股票，可调整条件，或直接使用已选股票" />
                 )}
                 <Flex justify="space-between" align="center" wrap gap={8}>
                   <Text type="secondary">
@@ -573,8 +622,7 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
                 </Flex>
                 <Table
                   rowKey="code" size="small" columns={previewColumns} dataSource={preview.items}
-                  rowSelection={previewRowSelection}
-                  loading={previewLoading} scroll={{ x: 920 }}
+                  loading={previewLoading} scroll={{ x: 1040 }}
                   pagination={{
                     current: page, pageSize, total: preview.total,
                     showSizeChanger: true, pageSizeOptions: [20, 50, 100], showTotal: (total) => `共 ${total} 只`,
@@ -590,6 +638,30 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
                 </Text>
               </Space>
             ) : null}
+          </Card>
+          <Card
+            title={<Space><UnorderedListOutlined />建池预览<Tag color={selectedCodes.length ? "processing" : "default"}>{selectedCodes.length} 只</Tag></Space>}
+            extra={<Button size="small" danger disabled={selectedCodes.length === 0} onClick={clearSelection}>清空</Button>}
+            className="data-card"
+          >
+            {selectedCodes.length === 0 ? (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="还没有选择股票：在候选列表点「加入」，或用「全选 / 加入本页」批量加入"
+              />
+            ) : (
+              <Space direction="vertical" size={8} className="full-width">
+                <Table
+                  rowKey="code" size="small" pagination={false}
+                  dataSource={selectedCodes.map((code) => ({ code, stock: selectedStocks[code] }))}
+                  columns={selectedColumns}
+                  scroll={{ y: 240, x: 520 }}
+                />
+                <Text type="secondary">
+                  建池以已选股票为准；最低上市天数、覆盖率与停牌规则仍会在后台校验，不满足的股票会被跳过。
+                </Text>
+              </Space>
+            )}
           </Card>
           <LoadGate state={poolsApi}>
             <Card title={<Space><TeamOutlined />已有股票池</Space>} extra={<Button size="small" icon={<ReloadOutlined />} onClick={poolsApi.reload}>刷新</Button>} className="data-card clickable-rows">

@@ -2,7 +2,7 @@
 
 # Web API 数据清单与技术栈（React 前端接入）
 
-> 更新时间：2026-11-09（因子组合接入 Web：等权组合、历史清单、最新一期选股与刷新选股清单，见 §2.13；此前 2026-10-27 股票池、因子生成与回测全部切公司 ClickHouse，见 §2.8；同日股票池删除 `DELETE /api/pools/{pool_id}` + 前端删除/模板新建，见 §2.8.1；同日手动回测接入真实后台任务，见 §2.10；同日晚间结果详情页改为只读真实结果，见 §2.11）｜ 后端代码：`backend/api/` ｜ 前端接入层：`frontend/src/api/client.ts`
+> 更新时间：2026-12-06（因子组合增加行业中性 / 缓冲带 / 分位数 / 阈值选股，见 §2.13；2026-11-09 因子组合接入 Web：等权组合、历史清单、最新一期选股与刷新选股清单；此前 2026-10-27 股票池、因子生成与回测全部切公司 ClickHouse，见 §2.8；同日股票池删除 `DELETE /api/pools/{pool_id}` + 前端删除/模板新建，见 §2.8.1；同日手动回测接入真实后台任务，见 §2.10；同日晚间结果详情页改为只读真实结果，见 §2.11）｜ 后端代码：`backend/api/` ｜ 前端接入层：`frontend/src/api/client.ts`
 > 相关：README「Web API（React 前端用）」、`quantops/README.md`、`progress.md`「2026-10-10 React 原型接入只读 API（第一步）」「2026-10-10 展示端点切换 ClickHouse 实时数据」「2026-10-14 算子抽成独立库 quantops」「2026-10-15 后端日志落盘」「2026-10-20 股票池接入公司数据库真实股票」「2026-10-25 MySQL 集中存档」「2026-10-25 因子批量回测接入 Web」「2026-10-27 股票池 MySQL 主读 + 删除/模板新建」「2026-10-27 全链路切换公司 ClickHouse」「2026-10-27 手动回测 + 结果详情页接真实结果」「2026-11-09 因子组合等权改造 + 最新选股清单」
 
 ## 1. 架构总览
@@ -43,7 +43,7 @@
 | `GET /api/data/stocks` | 股票列表 | **ClickHouse 实时**（逐股聚合 + `dim.stock_main_info_fd` 名称/行业/上市信息） | 5589 只个股（含名称，实测以当日数据库为准） |
 | `GET /api/universe/options` | 股票池筛选 | **ClickHouse 实时**（行情聚合 + dim 行业/上市信息） | 行业/市场/板块分布与缺失数；候选不再与本地缓存取交集 |
 | `GET /api/universe/stocks` | 股票池预览 | **ClickHouse 实时**（同一份快照，Python 过滤 + 分页） | 候选清单 + 服务端分页 |
-| `GET /api/universe/codes` | 股票池预览（全选/反选） | **ClickHouse 实时**（同一份快照，仅返回代码） | 当前筛选下全部匹配代码（跨页勾选） |
+| `GET /api/universe/codes` | 股票池已选预览（全选/反选） | **ClickHouse 实时**（同一份快照，仅返回代码） | 当前筛选下全部匹配代码（跨页全选/反选） |
 | `POST /api/pools` | 股票池提交 | 候选与选样统计直接查 ClickHouse（`create_pool_from_company`），成功后写 MySQL | 202 + `job_id`（后台任务） |
 | `GET /api/jobs/{job_id}` | 建池任务状态 | `var/outputs/jobs/<job_id>/status.json` | queued / running / finished / failed |
 | `GET /api/operators` | 操作符 | `expressions.list_operators()` + `operator_registry` | 75 个去重算子（82 个手动名字，中文分类/说明） |
@@ -155,7 +155,7 @@
 ```
 ClickHouse 行情聚合 + dim 行业/上市信息
   → GET /api/universe/options / /api/universe/stocks（Python 过滤 + 分页）
-  → React 股票池页预览 / 勾选
+  → React 股票池页候选预览 / 已选预览
   → POST /api/pools（202 + job_id）
   → 子进程 create_pool_from_company：
       selection_days / selection_stats（同窗口、同停牌/上市天数口径）
@@ -173,7 +173,7 @@ ClickHouse 行情聚合 + dim 行业/上市信息
 
 **`GET /api/universe/codes`**：参数与 `/api/universe/stocks` 相同（不含 `limit/offset`），返回 `{codes, total, matched_total, data_source, as_of, cached, queried_at}`，即当前筛选下全部匹配代码。供预览表格跨页「全选 / 反选」，响应只有代码，5k 只约几十 KB。
 
-**预览勾选（React）**：筛选条件变化后默认全选当前筛选下全部代码；checkbox 支持单行勾选、表头全选本页、表头半选（本页部分勾选）、跨页保留；工具栏「全选 / 反选 / 清空」作用于全部匹配代码（跨页），并显示「已选 N / 匹配 M」。没有「不可建池」股票，checkbox 不再禁用。
+**已选预览（React）**：候选列表每行提供「加入 / 移出」，工具栏「全选 / 反选 / 加入本页 / 清空已选」；已选股票跨页、跨筛选保留，切换筛选不会清空，建池时以已选股票为准并显示「已选 N 只 / 当前筛选 M 只」。已选为空时禁用建池按钮；不再使用表格 checkbox。反选只作用于当前筛选，其他筛选下已选的股票保持不变。
 
 **`POST /api/pools`**（202）：
 
@@ -187,7 +187,7 @@ ClickHouse 行情聚合 + dim 行业/上市信息
 }
 ```
 
-`selected_codes` 省略 = 使用筛选结果中的全部匹配股票；传入列表 = 只从勾选的代码建池（仍需通过当前筛选）；显式空列表 = 422，避免静默退化成全选。传入但不在当前筛选结果中的代码会被忽略并写入 `warnings`；全部无效则 422。`provenance` 含 `source:"clickhouse"`、`daily_table`、`dim_table`、`filters`、`matched_total`、`selection_mode`（`all` / `manual`）与 `selected_total`。
+`selected_codes` 省略 = 使用筛选结果中的全部匹配股票；传入列表 = 已选/手动选择，直接作为建池集合（不要求命中当前筛选，切换筛选后保留的股票仍会建池，但仍需存在于公司库股票列表）；显式空列表 = 422，避免静默退化成全选。不在公司库股票列表中的代码会被忽略并写入 `warnings`；全部无效则 422。`provenance` 含 `source:"clickhouse"`、`daily_table`、`dim_table`、`filters`、`matched_total`、`selection_mode`（`all` / `manual`）与 `selected_total`。
 
 返回 `{job_id, status:"queued", operation:"create_pool", warnings:[...], request_summary:{...}}`，不回传全部代码。服务端行为：
 
@@ -497,6 +497,7 @@ POST /api/factor-compositions（202 + job_id）
   → 因子方向校正 → 每日截面 z-score（可选 ±z_clip 截断）
   → 按 selection_metric 排序自动取前 max_factors，或只用手动 factor_ids
   → mutual IC 去重 → 容量上限 → 等权 1/N 合成
+  → 组合选股（TopN / 行业中性 / 缓冲带 / 分位数 / 阈值）
   → 多规模组合回测 → var/outputs/saved_backtests/composite/<pool_id>/<composition_id>/
 GET /api/jobs/{job_id} 轮询
 GET /api/factor-compositions?pool_id=&limit=
@@ -521,7 +522,11 @@ POST /api/factor-compositions/{composition_id}/screen/refresh（不重跑组合�
   "end_date": "2026-06-12",
   "top_k": 50,
   "rebalance_freq": "1W",
-  "max_weight_per_stock": 0.03
+  "max_weight_per_stock": 0.03,
+  "selection_mode": "top_n",
+  "selection_quantile": 0.1,
+  "alpha_threshold": 0.5,
+  "buffer_ratio": 0.2
 }
 ```
 
@@ -531,8 +536,14 @@ POST /api/factor-compositions/{composition_id}/screen/refresh（不重跑组合�
 - mutual IC 去重：用**绝对值**比较（`|IC| > threshold` 视为重复），因为等权组合没有优化器可以抵消负相关/反向暴露。达到容量后新候选直接以 `capacity_limit` 拒绝，因此最终入选数可能小于请求规模。
 - `sweep_sizes` 是组合规模（因子数）列表，必须全部为正且不超过 `max_factors`；实际入选不足时按实际数量回测，清单中的 `underfilled_final_size` 会记录；`default_size` 取已完成的最大规模。
 - 所选正式因子必须全部属于 `pool_id`。任务使用库内保存的有效表达式和方向统一计算，为本次区间建立面板。日期缺省跟随股票池的筛选窗口。
-- 参数范围：`top_k 1–1000`、`max_factors 1–500`、`mutual_ic_threshold 0–1`、`z_clip 0–10`（`null` 关闭）、`target_horizon 1–250`、`rebalance_freq ∈ {1D, 1W, 2W, 1M}`、`max_weight_per_stock (0, 1]`。
-- 提交时返回的 `warnings` 会提示三类风险：`top_k × max_weight_per_stock < 1`（组合必然留现金）、mutual IC 阈值 > 0.9（去重偏弱）、候选因子数少于 `max_factors`（规模会不足）。
+- **选股方式** `selection_mode`：
+  - `top_n`（默认）：综合分降序取前 `top_k` 个可买股票，停牌/涨停时向下补位；
+  - `industry_neutral`：按行业分配 `top_k` 名额（每个行业先占 1 席，剩余按行业股票数比例分配），在行业内按综合分选股；行业分类在运行时从公司库 `FirstIndustryName` 补充为面板 `industry` 列，不改写快照字段（历史回测使用同一份当前分类）；
+  - `buffer`：调仓时保留排名在 `top_k × (1 + buffer_ratio)` 内的已持有股票，再用排名靠前的非持仓股票补足 `top_k`，降低换手；
+  - `quantile`：选综合分排名前 `ceil(N × selection_quantile)` 只，`top_k` 不作为持仓数上限；
+  - `threshold`：选综合分 ≥ `alpha_threshold` 的股票，`top_k` 不作为持仓数上限。
+- 参数范围：`top_k 1–1000`、`max_factors 1–500`、`mutual_ic_threshold 0–1`、`z_clip 0–10`（`null` 关闭）、`target_horizon 1–250`、`rebalance_freq ∈ {1D, 1W, 2W, 1M}`、`max_weight_per_stock (0, 1]`、`selection_quantile (0, 1]`、`buffer_ratio ≥ 0`（`alpha_threshold` 为有限数值）。
+- 提交时返回的 `warnings` 会提示三类风险：固定数量模式（`top_n` / `industry_neutral` / `buffer`）下 `top_k × max_weight_per_stock < 1`（组合必然留现金）、mutual IC 阈值 > 0.9（去重偏弱）、候选因子数少于 `max_factors`（规模会不足）。
 - 返回 `{job_id, status:"queued", operation:"compose_factors", pool_id, data_source, factor_run_ids, library_factor_ids, candidate_total, selected_total, warnings, request_summary}`。
 
 **任务的 `progress`**（`GET /api/jobs/{job_id}`）按阶段写入：`stage ∈ {loaded, evaluating, correlating, evaluating_marginal, selecting, optimizing_weights, backtesting}`，并带 `candidate_index / candidate_count / accepted_count`；回测阶段额外带 `current_size / completed_sizes`。前端按候选进度和已完成规模估算进度条。
@@ -580,7 +591,7 @@ API 层递归把 NaN/Inf 转成 `null`，浏览器可直接 `JSON.parse`。组�
 - 行状态：`buyable`（次日可买）、`pending_next_open`（待次日校验）、`blocked`（次日不可买）、`not_selected`（未选中）；`blocked_reason` 为 `next_open_missing_row / next_open_suspended / next_open_missing / next_open_limit_up`；
 - 每行带 `rank / code / name / composite_score / target_weight / status` 和 `contributions`（各因子的 `zscore / weight / contribution`），前端可展开查看；`rank` 是信号日综合分在全部可评分股票中的降序名次，不因 `blocked` / `not_selected` 重新编号；`name` 由 API 读取时按代码从公司库 `dim.stock_main_info_fd.ChiNameAbbr` 补全（进程内缓存 600s；公司库不可用时为 `null`，不影响选股结果）；
 - 落盘的 `rows` 默认包含全部排名行（前端可完整展示 1..N 名）；`limit` 只截取本次返回的行数，但所有 `selected` 行（含向下补位到 `limit` 之外的）始终返回；
-- 响应包含 `factors`（因子权重与方向）、`total_ranked`、`selected_count`、`buyable_count`（执行日待定时为 `null`）、`planned_weight_per_stock`、`returned_rows / total_returned_rows`。落盘的 `latest_screen.json/.csv` 仍只含代码与数值字段，名称只在 API 响应中补齐。
+- 响应包含 `factors`（因子权重与方向）、`total_ranked`、`selected_count`、`buyable_count`（执行日待定时为 `null`）、`planned_weight_per_stock`、`selection_mode / selection_quantile / alpha_threshold / buffer_ratio`、`returned_rows / total_returned_rows`。落盘的 `latest_screen.json/.csv` 仍只含代码与数值字段，名称只在 API 响应中补齐。
 
 **`POST /api/factor-compositions/{composition_id}/screen/refresh`**（同步请求，不创建后台任务）用于信号日之后数据补齐时，只复算该规模的选股清单，不重新选因子、不重跑组合回测：
 
@@ -589,7 +600,8 @@ API 层递归把 NaN/Inf 转成 `null`，浏览器可直接 `JSON.parse`。组�
 ```
 
 - `size` 省略时使用该组合的默认规模；`signal_date` 必须是面板内有组合分的交易日，且不能晚于今天；
-- 复用该规模已落盘的 `factor_weights.json`：因子、等权权重、方向、`effective_expression` 与 z-clip 预处理都沿用，不重新做 mutual IC 去重和边际筛选；
+- 复用该规模已落盘的 `factor_weights.json`：因子、等权权重、方向、`effective_expression` 与 z-clip 预处理都沿用，不重新做 mutual IC 去重和边际筛选；选股方式从 `backtest_config.selection_mode` 读取（旧组合默认 `top_n`）；
+- 缓冲带模式以刷新前清单中的 `selected` 行作为调仓前持仓；行业中性模式会在刷新面板中补 `industry` 字段；
 - 以 `signal_date` 为窗口起点、今天为终点重新加载面板（自动带表达式回看窗口；同日同参数复用快照，跨日生成新快照），用该日收盘信号 + 面板中的下一交易日行情复算可买状态；
 - 若指定信号日之后还没有可用交易日行情，返回 422，且不覆盖已有清单；
 - 成功后覆盖 `<composition_id>_size_XXX/latest_screen.json/.csv`，并更新 `composition_manifest.json` 对应规模条目的 `screen`、`screen_refreshed_at`、`screen_refresh_snapshot_id`；响应：
@@ -781,8 +793,8 @@ py -3 -m cli mysql-sync       # 本地 pools / factor_runs / saved_backtests 全
 | 池名最终进目录名，存在路径穿越风险 | 池名白名单 `[A-Za-z0-9_.\-一-鿿]+` 且 ≤64 字符；job_id 走 `_safe_child`，非法一律 404/422 |
 | `provenance` 若参与 pool_id 哈希，会让同一组选样参数因来源时间不同而生成新池 | `provenance / strict_top_n` 只写 manifest，不进入 `manifest_base`；单测锁定 pool_id 不变 |
 | 候选预览每改一次筛选都重跑 3.5s 全市场聚合（部署里 `QL_CH_CACHE_TTL=0`） | 候选快照单独用 `QL_CH_UNIVERSE_TTL`（默认 300s）；前端筛选再做 300ms 防抖 |
-| 翻页后只保留当前页勾选，跨页建池会漏股票 | 表格 `preserveSelectedRowKeys`；另用 `GET /api/universe/codes` 取当前筛选下全部匹配代码，供「全选 / 反选」跨页使用 |
-| 手动勾选为空时若静默当成「全部候选」，会误建全市场股票池 | `selected_codes=[]` 显式返回 422；前端清空后禁用建池按钮，并提示可点「全选」 |
+| 切换筛选后已选股票丢失 | 已选集合独立于筛选保存；「全选 / 反选」通过 `GET /api/universe/codes` 取当前筛选全部代码 |
+| 已选为空时若静默当成「全部候选」，会误建全市场股票池 | `selected_codes=[]` 显式返回 422；前端已选为空时禁用建池按钮 |
 | 同一因子运行用不同参数重复回测会覆盖上一次结果 | 平台任务把 job_id 注入 `backtest_id`，输出目录与 `run_key` 都带批次版本；CLI 不传时保留旧扁平目录 |
 | 嵌套结果目录无法用 `run_name` 定位，旧 `/api/results/{run_name}` 会 404 | `list_runs` 为无 `run_key` 的 manifest 按相对路径补全；新增 `/api/results/detail?run_key=` 与 `/api/results/file`，`_safe_relative` 拒绝绝对路径/`..`/空段 |
 | 静态 `/api/results/detail`、`/api/results/file` 被 `/api/results/{run_name}` 吞掉 | 静态路由声明在动态路由之前（FastAPI 按注册顺序匹配） |

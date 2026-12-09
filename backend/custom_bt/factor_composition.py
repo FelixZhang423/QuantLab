@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -454,6 +454,23 @@ def _combine_weighted_alphas(components: Sequence[SelectedComponent]) -> pd.Data
     return merged[["date", "code", "alpha"]]
 
 
+def ensure_industry_column(
+    panel: pd.DataFrame,
+    industry_by_code: Mapping[str, str] | None = None,
+) -> pd.DataFrame:
+    """行业中性选股前补 ``industry`` 列；映射来自公司库申万一级行业。"""
+    if "industry" in panel.columns:
+        return panel
+    mapping = (
+        dict(industry_by_code)
+        if industry_by_code is not None
+        else company_source.industry_by_code()
+    )
+    codes = panel["code"].astype(str).str.zfill(6)
+    panel["industry"] = codes.map(mapping).fillna("未分类")
+    return panel
+
+
 def _components_from_saved_weights(
     panel: pd.DataFrame,
     weights: Sequence[Mapping[str, Any]],
@@ -514,6 +531,11 @@ def rebuild_latest_screen(
     top_k: int,
     max_weight_per_stock: float,
     signal_date: str,
+    selection_mode: str = "top_n",
+    selection_quantile: float = 0.1,
+    alpha_threshold: float = 0.5,
+    buffer_ratio: float = 0.2,
+    existing_holdings: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """用已保存的权重和最新面板复算指定信号日的选股清单。"""
     components = _components_from_saved_weights(panel, weights)
@@ -525,6 +547,11 @@ def rebuild_latest_screen(
         top_k,
         max_weight_per_stock=max_weight_per_stock,
         signal_date=signal_date,
+        selection_mode=selection_mode,
+        selection_quantile=selection_quantile,
+        alpha_threshold=alpha_threshold,
+        buffer_ratio=buffer_ratio,
+        existing_holdings=existing_holdings,
     )
 
 
@@ -1070,6 +1097,7 @@ def compose_factors(
         snapshot_id = parent_snapshots[0]
     # With mixed parents, the panel loader materializes one snapshot covering all candidate expressions.
     fields = expression_fields([candidate.backtest_expression for candidate in candidates])
+    selection_mode = str(backtest_config.get("selection_mode") or "top_n")
     panel = load_panel_for_pool(source, codes, BacktestConfig(**dict(backtest_config)),
                                 pool_id=pool_id, fields=fields, snapshot_root=snapshot_root,
                                 snapshot_id=snapshot_id, as_of=as_of,
@@ -1077,6 +1105,8 @@ def compose_factors(
     snapshot_id = panel.attrs["snapshot_id"]
     if panel.empty:
         raise ValueError("no panel rows remain for composition")
+    if selection_mode == "industry_neutral":
+        ensure_industry_column(panel)
     if progress_callback is not None:
         progress_callback({"stage": "loaded", "candidate_count": len(candidates), "required_size": required_size})
     marginal_gate = {
@@ -1169,12 +1199,24 @@ def compose_factors(
         composition_metrics = evaluate_alpha_target_metrics(composite_alpha, target)
         expression = canonical_alpha_expression(alpha_defs)
         config = BacktestConfig(**dict(backtest_config))
+        backtest = run_backtest(panel, composite_alpha, config)
+        existing_holdings = None
+        if config.selection_mode == "buffer" and not backtest.positions.empty:
+            last_date = pd.to_datetime(backtest.positions["date"]).max()
+            existing_holdings = backtest.positions.loc[
+                pd.to_datetime(backtest.positions["date"]) == last_date, "code"
+            ].tolist()
         screen = build_latest_screen(
             composite_alpha,
             components,
             panel,
             config.top_k,
             max_weight_per_stock=config.max_weight_per_stock,
+            selection_mode=config.selection_mode,
+            selection_quantile=config.selection_quantile,
+            alpha_threshold=config.alpha_threshold,
+            buffer_ratio=config.buffer_ratio,
+            existing_holdings=existing_holdings,
         )
         screen_summary = {
             "signal_date": screen["signal_date"],
@@ -1184,11 +1226,14 @@ def compose_factors(
             "selected_count": screen["selected_count"],
             "buyable_count": screen["buyable_count"],
             "planned_weight_per_stock": screen["planned_weight_per_stock"],
+            "selection_mode": screen["selection_mode"],
+            "selection_quantile": screen["selection_quantile"],
+            "alpha_threshold": screen["alpha_threshold"],
+            "buffer_ratio": screen["buffer_ratio"],
         }
-        backtest = run_backtest(panel, composite_alpha, config)
         if benchmark is None:
-            benchmark = equal_weight_benchmark(panel, config)
-            random_returns = random_topk_returns(panel, config)
+            benchmark = equal_weight_benchmark(panel, replace(config, selection_mode="top_n"))
+            random_returns = random_topk_returns(panel, replace(config, selection_mode="top_n"))
         attach_benchmark(backtest, benchmark)
         attach_random_topk(backtest, random_returns)
         is_positive_backtest = bool(_as_float(backtest.summary.get("total_return"), 0.0) > 0.0)
