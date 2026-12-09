@@ -19,6 +19,7 @@ from errors import DomainError, make_error
 from repositories import clickhouse as live_db
 from repositories import company_source
 from repositories.composition_store import write_composition_manifest, write_latest_screen
+from repositories.factor_run_store import confirmed_records
 from repositories.job_store import update_job_status
 from repositories.panel_store import expression_fields, expression_lookback, load_panel_for_pool
 from repositories.snapshot_store import snapshot_manifest

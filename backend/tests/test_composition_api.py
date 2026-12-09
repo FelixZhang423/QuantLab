@@ -341,6 +341,28 @@ def test_refresh_composition_screen_honors_saved_selection_mode(composition_env,
     assert response["screen"]["selection_quantile"] == 0.5
 
 
+def test_get_composition_restores_missing_weight_segments(composition_env):
+    composition_dir = _write_composition_result(composition_env["results_root"])
+    manifest_path = composition_dir / "composition_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["source_factor_run_ids"] = ["source_run"]
+    _write_json(manifest_path, manifest)
+
+    segments = {"train": {"ic": 0.08}}
+    run_dir = common.FACTOR_RUNS_ROOT / "source_run"
+    record_path = run_dir / "confirmed_factors.jsonl"
+    _write_json(record_path, {"factor_id": "f1", "status": "confirmed", "confirmed": True, "segments": segments})
+    _write_json(run_dir / "confirmation_manifest.json", {
+        "status": "finished",
+        "confirmed_sha256": hashlib.sha256(record_path.read_bytes()).hexdigest(),
+    })
+
+    detail = composition_service.get_factor_composition("comp_1", "pool_a")
+
+    assert detail["weights"][0]["segments"] == segments
+    assert "segments" not in detail["weights"][1]
+
+
 def test_get_screen_keeps_selected_rows_beyond_limit(composition_env, monkeypatch):
     composition_dir = _write_composition_result(composition_env["results_root"])
     monkeypatch.setattr(composition_service, "_screen_name_map", lambda: {})
