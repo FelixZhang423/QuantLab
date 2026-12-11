@@ -6,6 +6,7 @@ export type Page =
   | "data_overview"
   | "fields"
   | "stocks"
+  | "stock_risk"
   | "operators"
   | "pools"
   | "factor_library"

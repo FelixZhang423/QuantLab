@@ -4,7 +4,7 @@ import type { LibrarySelection } from "../factor-library/selection";
 import { fetchOfficialFactors, type Factor } from "../factor-library/api";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Descriptions, Divider, Empty, Flex,
+  Alert, Button, Card, Col, DatePicker, Descriptions, Divider, Empty, Flex,
   InputNumber, message, Progress, Row, Segmented, Select, Space, Spin, Statistic, Switch, Table,
   Tag, Typography,
 } from "antd";
@@ -14,13 +14,13 @@ import {
   ReloadOutlined, ToolOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
-import type { CompositionMetrics, CompositionScreenRefreshResponse } from "./api";
+import type { CompositionScreenRefreshResponse } from "./api";
 import { ApiError } from "../../shared/api/base";
 import type { PageNav } from "../../app/navigation";
 import {
   api, useApiData, useJobPolling,
   type CompositionFactorWeight, type CompositionScreenRow,
-  type CompositionSizeEntry, type CompositionSummary,
+  type CompositionSummary,
   type FactorCompositionRequest, type FactorCompositionResponse,
 } from "../../api/client";
 
@@ -87,7 +87,7 @@ const BLOCKED_LABELS: Record<string, string> = {
   next_open_missing_row: "下一交易日无行情",
   next_open_suspended: "下一交易日停牌",
   next_open_missing: "下一交易日无有效开盘价",
-  next_open_limit_up: "下一交易日涨停",
+  next_open_limit_up: "成交日开盘达到涨停价",
 };
 
 export function CompositionPage({ navigate, initialResult, initialSelection, resultsOnly = false }: { navigate: PageNav; initialSelection?: LibrarySelection; initialResult?: [string, string | null, string[]?]; resultsOnly?: boolean }) {
@@ -96,7 +96,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const [resultRunIds, setResultRunIds] = useState(initialResult?.[2] ?? []);
   const [selectionMode, setSelectionMode] = useState<SelectionMode>(initialSelection ? "manual" : "auto");
   const [maxFactors, setMaxFactors] = useState(20);
-  const [sizes, setSizes] = useState<number[]>([5, 10, 20]);
   const [mutualIc, setMutualIc] = useState(0.8);
   const [zClip, setZClip] = useState<number | null>(3);
   const [selectedFactorIds, setSelectedFactorIds] = useState<number[]>(initialSelection?.libraryFactorIds ?? []);
@@ -114,7 +113,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const [submission, setSubmission] = useState<FactorCompositionResponse | null>(null);
   const [jobWarnings, setJobWarnings] = useState<string[]>([]);
   const [compositionId, setCompositionId] = useState<string | null>(initialResult?.[1] ?? null);
-  const [activeSize, setActiveSize] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [onlySelected, setOnlySelected] = useState(true);
   const [screenPreview, setScreenPreview] = useState<CompositionScreenRefreshResponse | null>(null);
@@ -135,9 +133,9 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     if (lastPoolRef.current === (poolId ?? null)) return;
     lastPoolRef.current = poolId ?? null;
     setResultRunIds([]);
+    setRange(null);
     setSelectedFactorIds([]);
     setCompositionId(null);
-    setActiveSize(null);
     setJobId(null);
     setSubmission(null);
     setJobWarnings([]);
@@ -173,15 +171,14 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const { job, error: jobError } = useJobPolling(jobId);
   const detailApi = useApiData(
     () => (poolId && compositionId
-      ? api.factorComposition(poolId, compositionId, activeSize ?? undefined)
+      ? api.factorComposition(poolId, compositionId)
       : Promise.resolve(null)),
-    [poolId, compositionId, activeSize],
+    [poolId, compositionId],
   );
   const detail = detailApi.data?.composition_id === compositionId
-    && (activeSize === null || detailApi.data.size === activeSize)
     ? detailApi.data
     : null;
-  const displaySize = activeSize ?? detail?.size ?? null;
+  const displaySize = detail?.size ?? null;
   const screenApi = useApiData(
     () => (poolId && compositionId && displaySize
       ? api.factorCompositionScreen(poolId, compositionId, displaySize, 1000)
@@ -198,6 +195,9 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const screen = preview ?? storedScreen;
   const screenSummary = screen ?? detail?.result.screen ?? null;
   const screeningPool = pools.find((pool) => pool.pool_id === poolId);
+  const defaultRangeEnd = dayjs(screeningPool?.selection_end);
+  const rangeEnd = defaultRangeEnd.isValid() ? defaultRangeEnd : dayjs();
+  const backtestRange: [Dayjs, Dayjs] = range ?? [rangeEnd.subtract(3, "month"), rangeEnd];
   const screenSelectionMode = screenSummary?.selection_mode ?? "top_n";
   const screenSelectionLabel = STOCK_SELECTION_LABELS[screenSelectionMode as StockSelectionRule] ?? screenSelectionMode;
   const screenFixedCount = ["top_n", "industry_neutral", "buffer"].includes(screenSelectionMode);
@@ -219,13 +219,11 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     finishedRef.current = jobId;
     const result = job.result ?? {};
     const nextId = typeof result.composition_id === "string" ? result.composition_id : null;
-    const nextSize = typeof result.default_size === "number" ? result.default_size : null;
     if (!nextId) {
       message.warning("组合任务已完成，但未返回 composition_id，无法读取结果");
       return;
     }
     setCompositionId(nextId);
-    setActiveSize(nextSize);
     historyApi.reload();
     message.success(`因子组合完成：${nextId}`);
     if (poolId) navigate("composition_results", undefined, JSON.stringify([poolId, nextId]));
@@ -241,17 +239,10 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const candidateCount = asNumber(progressData.candidate_count);
   const candidateIndex = asNumber(progressData.candidate_index);
   const acceptedCount = asNumber(progressData.accepted_count);
-  const currentSize = asNumber(progressData.current_size);
-  const requestedSizes = Array.isArray(submission?.request_summary?.sweep_sizes)
-    ? (submission.request_summary.sweep_sizes as unknown[]).length
-    : 0;
-  const completedSizes = Array.isArray(progressData.completed_sizes)
-    ? (progressData.completed_sizes as unknown[]).length
-    : 0;
   const percent = finished
     ? 100
     : stage === "backtesting"
-      ? Math.min(99, 80 + Math.round((completedSizes / Math.max(requestedSizes, 1)) * 19))
+      ? 90
       : stage === "optimizing_weights"
         ? 80
         : candidateCount > 0
@@ -261,18 +252,12 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             : 0;
 
   const effectiveMax = selectionMode === "manual" ? selectedLibraryIds.length : maxFactors;
-  const desiredSizes = useMemo(() => [...sizes].sort((left, right) => left - right), [sizes]);
-  const effectiveSizes = useMemo(() => {
-    const allowed = desiredSizes.filter((size) => size <= effectiveMax);
-    return allowed.length ? allowed : (effectiveMax > 0 ? [effectiveMax] : []);
-  }, [desiredSizes, effectiveMax]);
   const fixedCountMode = selectionRule === "top_n" || selectionRule === "industry_neutral" || selectionRule === "buffer";
   const cashDrag = fixedCountMode && topK > 0 && maxWeight > 0 && topK * maxWeight < 1;
   const plannedExposure = Math.min(1, Math.max(0, topK * maxWeight));
 
   const loadComposition = (nextId: string) => {
     setCompositionId(nextId);
-    setActiveSize(null);
     setJobId(null);
     setSubmission(null);
     setJobWarnings([]);
@@ -296,14 +281,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       message.error("组合因子数必须大于 0");
       return;
     }
-    if (sizes.length === 0) {
-      message.error("请至少选择一个组合规模");
-      return;
-    }
-    if (effectiveSizes.length === 0) {
-      message.error("请选择至少一个组合规模");
-      return;
-    }
     if (topK < 1) {
       message.error("TopK 必须大于 0");
       return;
@@ -318,11 +295,11 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       selection_metric: "score",
       mutual_ic_threshold: mutualIc,
       z_clip: zClip,
-      sweep_sizes: effectiveSizes,
+      sweep_sizes: [effectiveMax],
       max_factors: effectiveMax,
       target_horizon: targetHorizon,
-      start_date: range?.[0]?.format("YYYY-MM-DD"),
-      end_date: range?.[1]?.format("YYYY-MM-DD"),
+      start_date: backtestRange[0].format("YYYY-MM-DD"),
+      end_date: backtestRange[1].format("YYYY-MM-DD"),
       top_k: topK,
       max_weight_per_stock: maxWeight,
       rebalance_freq: rebalance,
@@ -334,7 +311,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     setSubmitting(true);
     setJobWarnings([]);
     setCompositionId(null);
-    setActiveSize(null);
     finishedRef.current = null;
     try {
       const response = await api.createFactorComposition(payload);
@@ -418,8 +394,8 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
 
   const candidateColumns: TableColumnsType<CandidateRow> = [
     {
-      title: "因子 ID", dataIndex: "factor_id", width: 190,
-      render: (value: string) => <Text code style={{ whiteSpace: "nowrap" }}>{value}</Text>,
+      title: "因子名称", dataIndex: "name", width: 190, ellipsis: true,
+      render: (value?: string) => value?.trim() || "待命名",
     },
     {
       title: "表达式", dataIndex: "expression", ellipsis: true,
@@ -451,117 +427,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     {
       title: "来源批次", dataIndex: "run_id", width: 160, ellipsis: true,
       render: (value: string, record) => <span title={record.run_id}>{value}</span>,
-    },
-  ];
-
-  const weightColumns: TableColumnsType<CompositionFactorWeight> = [
-    {
-      title: "因子", dataIndex: "factor_id", width: 205,
-      render: (value: string) => <Text code>{value}</Text>,
-    },
-    {
-      title: "表达式", dataIndex: "expression",
-      render: (value: string | null) => <Typography.Paragraph style={{ margin: 0, overflowWrap: "anywhere", fontFamily: "monospace" }}
-        ellipsis={{ rows: 2, expandable: true, symbol: "展开" }} copyable={value ? { text: value } : false}>{value ?? "—"}</Typography.Paragraph>,
-    },
-    {
-      title: "权重", dataIndex: "weight", width: 142, align: "right",
-      sorter: (left, right) => left.weight - right.weight,
-      render: (value: number) => <Flex vertical align="end" gap={3}><Text strong>{fmtPercent(value, 2)}</Text>
-        <progress max={1} value={value} aria-label="因子权重" style={{ width: 90, height: 7, accentColor: "#1677ff" }} />
-      </Flex>,
-    },
-    {
-      title: "应用方向", dataIndex: "direction", width: 94,
-      render: (value: number | null) => value === -1 ? "反向" : value === 1 ? "正向" : "—",
-    },
-    ...([
-      ["train", "训练集"], ["valid", "验证集"], ["test", "测试集"],
-    ] as const).map(([segment, title]) => ({
-      title,
-      children: ([
-        ["ic", "IC", 4], ["rank_ic", "RankIC", 4], ["icir", "ICIR", 2],
-        ["coverage", "覆盖率", 1], ["valid_days", "有效天数", 0],
-      ] as const).map(([metric, label, digits]) => {
-        const value = (row: CompositionFactorWeight) =>
-          row.segments?.[segment]?.[metric] ?? (segment === "train" && metric === "ic" ? row.training_ic : null);
-        return {
-          title: label, width: 96, align: "right" as const,
-          sorter: (left: CompositionFactorWeight, right: CompositionFactorWeight) =>
-            (value(left) ?? -Infinity) - (value(right) ?? -Infinity),
-          render: (_: unknown, row: CompositionFactorWeight) => metric === "coverage"
-            ? fmtPercent(value(row), digits) : fmtNumber(value(row), digits),
-        };
-      }),
-    })),
-  ];
-
-  const sizeColumns: TableColumnsType<CompositionSizeEntry> = [
-    {
-      title: "因子数", dataIndex: "size", width: 105, fixed: "left",
-      render: (value: number) => <Tag color={value === displaySize ? "blue" : "default"}>{value} 个</Tag>,
-    },
-    {
-      title: "组合 IC", width: 92, align: "right",
-      sorter: (left, right) => asNumber(left.composition_metrics.ic) - asNumber(right.composition_metrics.ic),
-      render: (_, record) => fmtNumber(record.composition_metrics.ic, 4),
-    },
-    {
-      title: "RankIC", width: 92, align: "right",
-      render: (_, record) => fmtNumber(record.composition_metrics.rank_ic, 4),
-    },
-    {
-      title: "ICIR", width: 80, align: "right",
-      render: (_, record) => fmtNumber(record.composition_metrics.icir, 2),
-    },
-    {
-      title: "年化收益", width: 100, align: "right",
-      sorter: (left, right) => asNumber(left.backtest_summary.annual_return) - asNumber(right.backtest_summary.annual_return),
-      render: (_, record) => <Text type={asNumber(record.backtest_summary.annual_return) >= 0 ? "success" : "danger"}>
-        {fmtPercent(record.backtest_summary.annual_return)}
-      </Text>,
-    },
-    {
-      title: "夏普", width: 82, align: "right",
-      sorter: (left, right) => asNumber(left.backtest_summary.sharpe) - asNumber(right.backtest_summary.sharpe),
-      render: (_, record) => fmtNumber(record.backtest_summary.sharpe, 2),
-    },
-    {
-      title: "最大回撤", width: 100, align: "right",
-      sorter: (left, right) => asNumber(left.backtest_summary.max_drawdown) - asNumber(right.backtest_summary.max_drawdown),
-      render: (_, record) => <Text type="danger">{fmtPercent(record.backtest_summary.max_drawdown)}</Text>,
-    },
-    {
-      title: "平均换手", width: 92, align: "right",
-      render: (_, record) => fmtPercent(record.backtest_summary.average_turnover),
-    },
-    {
-      title: "选中股票", width: 96, align: "right",
-      render: (_, record) => record.screen.selected_count ?? "—",
-    },
-    ...([
-      ["coverage", "覆盖率", 1], ["valid_days", "有效天数", 0],
-    ] as const satisfies readonly (readonly [keyof CompositionMetrics, string, number])[]).map(([key, title, digits]) => ({
-      title, width: 96, align: "right" as const,
-      render: (_: unknown, row: CompositionSizeEntry) => key === "coverage"
-        ? fmtPercent(row.composition_metrics[key], digits) : fmtNumber(row.composition_metrics[key], digits),
-    })),
-    ...([
-      ["total_return", "累计收益", true], ["win_rate", "胜率", true],
-      ["total_cost", "总成本", true], ["annual_cost", "年化成本", true],
-      ["average_holding_count", "平均持仓数", false],
-    ] as const).map(([key, title, percentage]) => ({
-      title, width: 100, align: "right" as const,
-      render: (_: unknown, row: CompositionSizeEntry) => percentage
-        ? fmtPercent(row.backtest_summary[key]) : fmtNumber(row.backtest_summary[key], 2),
-    })),
-    {
-      title: "操作", width: 96,
-      render: (_, record) => record.size === displaySize ? <Text type="secondary">当前查看</Text>
-        : <Button type="link" size="small" onClick={(event) => {
-          event.stopPropagation();
-          setActiveSize(record.size);
-        }}>查看明细</Button>,
     },
   ];
 
@@ -669,7 +534,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             <Tag color="blue">等权 1/N</Tag>
             <Button
               type="primary" icon={<PlayCircleOutlined />}
-              loading={submitting} disabled={active || pools.length === 0 || sizes.length === 0}
+              loading={submitting} disabled={active || pools.length === 0 || effectiveMax < 1}
               onClick={submit}
             >
               提交组合
@@ -736,139 +601,121 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             />
           </Space>
           <Space wrap>
-            <Text strong><ToolOutlined /> 组合规模</Text>
-            <Checkbox.Group
-              options={[5, 10, 20, 30, 50].map((size) => ({ label: `Top ${size}`, value: size }))}
-              value={sizes}
-              onChange={(values) => setSizes(values as number[])}
-            />
-            <Text type="secondary">实际提交 {effectiveSizes.length ? effectiveSizes.join(" / ") : "—"}</Text>
-          </Space>
-          <Space wrap>
             <Button icon={<HistoryOutlined />} onClick={() => navigate("composition_results", undefined, poolId ? JSON.stringify([poolId, null]) : undefined)}>查看组合结果</Button>
 
           </Space>
         </Flex>
 
-        <Collapse
-          ghost size="small" className="note-action"
-          items={[{
-            key: "advanced",
-            label: <Text type="secondary">高级：回测区间、选股方式、TopK、单股上限与再平衡</Text>,
-            children: (
-              <Space direction="vertical" size={10} className="full-width">
-                <Row gutter={12} align="bottom">
-                  <Col span={7}>
-                    <Text type="secondary">回测区间（留空跟随股票池窗口）</Text>
-                    <DatePicker.RangePicker
-                      className="full-width" value={range}
-                      onChange={(values) => {
-                        if (values?.[0] && values[1]) setRange([values[0], values[1]]);
-                        else setRange(null);
-                      }}
-                    />
-                  </Col>
-                  <Col span={3}>
-                    <Text type="secondary">TopK 选股</Text>
-                    <InputNumber
-                      className="full-width" min={1} max={1000} value={topK}
-                      disabled={selectionRule === "quantile" || selectionRule === "threshold"}
-                      onChange={(value) => setTopK(value ?? 50)}
-                    />
-                  </Col>
-                  <Col span={3}>
-                    <Text type="secondary">单股上限</Text>
-                    <InputNumber
-                      className="full-width" min={0.001} max={1} step={0.01} value={maxWeight}
-                      onChange={(value) => setMaxWeight(value ?? 0.03)}
-                    />
-                  </Col>
-                  <Col span={3}>
-                    <Text type="secondary">再平衡</Text>
-                    <Select
-                      className="full-width" value={rebalance}
-                      onChange={(value) => setRebalance(value as RebalanceFreq)}
-                      options={[
-                        { value: "1D", label: "每日" },
-                        { value: "1W", label: "每周" },
-                        { value: "2W", label: "双周" },
-                        { value: "1M", label: "每月" },
-                      ]}
-                    />
-                  </Col>
-                  <Col span={3}>
-                    <Text type="secondary">目标持有期</Text>
-                    <InputNumber
-                      className="full-width" min={1} max={250} value={targetHorizon}
-                      onChange={(value) => setTargetHorizon(value ?? 20)}
-                    />
-                  </Col>
-                  <Col span={5}>
-                    {cashDrag && (
-                      <Alert
-                        type="warning" showIcon
-                        message={`TopK × 单股上限 = ${fmtPercent(plannedExposure, 0)}，组合会保留现金`}
-                      />
-                    )}
-                  </Col>
-                </Row>
-                <Row gutter={12} align="bottom">
-                  <Col span={5}>
-                    <Text type="secondary">选股方式</Text>
-                    <Select
-                      className="full-width" value={selectionRule}
-                      onChange={(value) => setSelectionRule(value as StockSelectionRule)}
-                      options={(Object.keys(STOCK_SELECTION_LABELS) as StockSelectionRule[]).map((value) => ({
-                        value,
-                        label: STOCK_SELECTION_LABELS[value],
-                      }))}
-                    />
-                  </Col>
-                  {selectionRule === "quantile" && (
-                    <Col span={4}>
-                      <Text type="secondary">分位比例（0–1）</Text>
-                      <InputNumber
-                        className="full-width" min={0.01} max={1} step={0.01}
-                        value={selectionQuantile}
-                        onChange={(value) => setSelectionQuantile(value ?? 0.1)}
-                      />
-                    </Col>
-                  )}
-                  {selectionRule === "threshold" && (
-                    <Col span={4}>
-                      <Text type="secondary">综合分阈值</Text>
-                      <InputNumber
-                        className="full-width" step={0.1}
-                        value={alphaThreshold}
-                        onChange={(value) => setAlphaThreshold(value ?? 0.5)}
-                      />
-                    </Col>
-                  )}
-                  {selectionRule === "buffer" && (
-                    <Col span={4}>
-                      <Text type="secondary">缓冲带比例</Text>
-                      <InputNumber
-                        className="full-width" min={0} max={5} step={0.1}
-                        value={bufferRatio}
-                        onChange={(value) => setBufferRatio(value ?? 0.2)}
-                      />
-                    </Col>
-                  )}
-                  <Col flex="auto">
-                    <Text type="secondary">
-                      行业中性按行业分配 TopK 名额；缓冲带保留排名在 TopK×(1+比例) 内的已持有股票；
-                      分位数/阈值按比例或综合分阈值动态选股，TopK 不作为持仓数上限。
-                    </Text>
-                  </Col>
-                </Row>
-                <Text type="secondary">
-                  z-clip 将每日截面 z-score 截断到 ±{zClip ?? "∞"}；留空表示不截断。等权组合不做权重优化，
-                  综合分 = 各因子方向调整后每日截面 z-score 的等权平均。
-                </Text>
-              </Space>
-            ),
-          }]}
-        />
+        <Space direction="vertical" size={10} className="full-width note-action">
+          <Row gutter={12} align="bottom">
+            <Col span={7}>
+              <Text type="secondary">回测区间（默认近三个月）</Text>
+              <DatePicker.RangePicker
+                className="full-width" value={backtestRange} allowClear={false}
+                onChange={(values) => {
+                  if (values?.[0] && values[1]) setRange([values[0], values[1]]);
+                  else setRange(null);
+                }}
+              />
+            </Col>
+            <Col span={3}>
+              <Text type="secondary">TopK 选股</Text>
+              <InputNumber
+                className="full-width" min={1} max={1000} value={topK}
+                disabled={selectionRule === "quantile" || selectionRule === "threshold"}
+                onChange={(value) => setTopK(value ?? 50)}
+              />
+            </Col>
+            <Col span={3}>
+              <Text type="secondary">单股上限</Text>
+              <InputNumber
+                className="full-width" min={0.001} max={1} step={0.01} value={maxWeight}
+                onChange={(value) => setMaxWeight(value ?? 0.03)}
+              />
+            </Col>
+            <Col span={3}>
+              <Text type="secondary">再平衡</Text>
+              <Select
+                className="full-width" value={rebalance}
+                onChange={(value) => setRebalance(value as RebalanceFreq)}
+                options={[
+                  { value: "1D", label: "每日" },
+                  { value: "1W", label: "每周" },
+                  { value: "2W", label: "双周" },
+                  { value: "1M", label: "每月" },
+                ]}
+              />
+            </Col>
+            <Col span={3}>
+              <Text type="secondary">目标持有期</Text>
+              <InputNumber
+                className="full-width" min={1} max={250} value={targetHorizon}
+                onChange={(value) => setTargetHorizon(value ?? 20)}
+              />
+            </Col>
+            <Col span={5}>
+              {cashDrag && (
+                <Alert
+                  type="warning" showIcon
+                  message={`TopK × 单股上限 = ${fmtPercent(plannedExposure, 0)}，组合会保留现金`}
+                />
+              )}
+            </Col>
+          </Row>
+          <Row gutter={12} align="bottom">
+            <Col span={5}>
+              <Text type="secondary">选股方式</Text>
+              <Select
+                className="full-width" value={selectionRule}
+                onChange={(value) => setSelectionRule(value as StockSelectionRule)}
+                options={(Object.keys(STOCK_SELECTION_LABELS) as StockSelectionRule[]).map((value) => ({
+                  value,
+                  label: STOCK_SELECTION_LABELS[value],
+                }))}
+              />
+            </Col>
+            {selectionRule === "quantile" && (
+              <Col span={4}>
+                <Text type="secondary">分位比例（0–1）</Text>
+                <InputNumber
+                  className="full-width" min={0.01} max={1} step={0.01}
+                  value={selectionQuantile}
+                  onChange={(value) => setSelectionQuantile(value ?? 0.1)}
+                />
+              </Col>
+            )}
+            {selectionRule === "threshold" && (
+              <Col span={4}>
+                <Text type="secondary">综合分阈值</Text>
+                <InputNumber
+                  className="full-width" step={0.1}
+                  value={alphaThreshold}
+                  onChange={(value) => setAlphaThreshold(value ?? 0.5)}
+                />
+              </Col>
+            )}
+            {selectionRule === "buffer" && (
+              <Col span={4}>
+                <Text type="secondary">缓冲带比例</Text>
+                <InputNumber
+                  className="full-width" min={0} max={5} step={0.1}
+                  value={bufferRatio}
+                  onChange={(value) => setBufferRatio(value ?? 0.2)}
+                />
+              </Col>
+            )}
+            <Col flex="auto">
+              <Text type="secondary">
+                行业中性按行业分配 TopK 名额；缓冲带保留排名在 TopK×(1+比例) 内的已持有股票；
+                分位数/阈值按比例或综合分阈值动态选股，TopK 不作为持仓数上限。
+              </Text>
+            </Col>
+          </Row>
+          <Text type="secondary">
+            z-clip 将每日截面 z-score 截断到 ±{zClip ?? "∞"}；留空表示不截断。等权组合不做权重优化，
+            综合分 = 各因子方向调整后每日截面 z-score 的等权平均。
+          </Text>
+        </Space>
 
         {jobWarnings.length > 0 && (
           <Alert
@@ -940,7 +787,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
           title={<Space>
             <Text>组合结果</Text>
             {compositionId && <Text code>{compositionId}</Text>}
-            {displaySize && <Tag color="blue">Top {displaySize}</Tag>}
+            {detail && <Tag color="blue">{detail.weights.length} 个因子</Tag>}
             {detail && <Tag>{weightMethodTag}</Tag>}
             {detail && (
               <Tag color="purple">
@@ -968,8 +815,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
               <Row gutter={16}>
                 <Col span={6}><Statistic title="候选因子" value={candidateCount || submission?.candidate_total || 0} /></Col>
                 <Col span={6}><Statistic title="已选中" value={acceptedCount} /></Col>
-                <Col span={6}><Statistic title="当前规模" value={currentSize || "—"} /></Col>
-                <Col span={6}><Statistic title="已完成规模" value={`${completedSizes}${requestedSizes ? ` / ${requestedSizes}` : ""}`} /></Col>
               </Row>
               <Text type="secondary">
                 任务在后台子进程运行，离开本页不会中断；本页每 1.5 秒轮询任务状态。
@@ -1039,24 +884,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                 ]}
               />
 
-              <Divider orientation="left" plain>因子权重</Divider>
-              <Table
-                rowKey="factor_id" size="small"
-                columns={weightColumns} dataSource={detail.weights}
-                pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 2450 }}
-                locale={{ emptyText: <Empty description="没有因子权重记录" /> }}
-              />
-              <Divider orientation="left" plain>多规模对比</Divider>
-              <Table
-                rowKey="size" size="small" className="clickable-rows"
-                columns={sizeColumns} dataSource={detail.manifest.sizes}
-                pagination={false} scroll={{ x: 1950 }}
-                rowClassName={(record) => record.size === displaySize ? "highlight-row" : ""}
-                onRow={(record) => ({ onClick: () => setActiveSize(record.size) })}
-                locale={{ emptyText: <Empty description="没有规模结果" /> }}
-              />
-              <Text type="secondary">切换因子数后，权重、回测指标和选股清单会同步更新。</Text>
-
               <Card size="small" title="选股依据" style={{ marginTop: 20 }}>
                 <Space direction="vertical" size={16} className="full-width">
                   <div>
@@ -1089,23 +916,6 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                     <Typography.Paragraph style={{ marginTop: 12 }}>
                       <Text strong>理论假设　</Text>{marketHypothesis(screen?.market_state, detail.weights)}
                     </Typography.Paragraph>
-                    <Typography.Paragraph style={{ margin: "0 0 8px", lineHeight: 1.9 }}>
-                      对当前 {detail.weights.length} 个因子，使用已保存的方向和标准化信号，检查历史相同方向、相同波动状态下的次日收益排序关联。
-                      每日有效股票至少 20 只，最近最多取 120 个同类状态日；满 20 个有效样本日后才给出方向支持判断。
-                      此处为次日 RankIC 诊断，与上方生成批次的目标周期指标分别解读。
-                    </Typography.Paragraph>
-                    {screen?.market_state?.available && <Table size="small" rowKey="factor_id" pagination={false}
-                      dataSource={screen.market_state.factors ?? []} scroll={{ x: 630 }} columns={[
-                        { title: "因子", dataIndex: "factor_id" },
-                        { title: "同类状态样本日", dataIndex: "days", align: "right" },
-                        { title: "次日 RankIC", dataIndex: "rank_ic", align: "right", render: (value) => fmtNumber(value, 4) },
-                        { title: "正 RankIC 占比", dataIndex: "positive_ratio", align: "right", render: (value) => fmtPercent(value) },
-                        { title: "状态适用性", dataIndex: "assessment", render: (value: string) => <Tag color={value === "方向得到支持" ? "green" : value === "样本不足" ? "default" : "orange"}>{value}</Tag> },
-                      ]} />}
-                    <Typography.Paragraph type="secondary" style={{ margin: "8px 0 0" }}>
-                      诊断样本来自本次研究面板，起点 {screen?.market_state?.sample_start ?? "—"}。
-                      方向得到支持表示样本内平均 RankIC 为正，仍需结合样本量、成本和独立样本外检验评估可交易性。
-                    </Typography.Paragraph>
                   </div>
                   <div>
                     <Typography.Paragraph strong style={{ marginBottom: 6 }}>TopK 股票的产生过程</Typography.Paragraph>
@@ -1115,7 +925,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                       当前{screenSummary?.execution_pending ? "候选" : "选中"} <Text strong>{screenSummary?.selected_count ?? "—"} 只</Text>。
                       {screenSummary?.execution_pending
                         ? "下一交易日行情尚未入库，当前按排名展示候选，待开盘行情入库后校验停牌、开盘价及涨停状态，再按排名递补。"
-                        : "系统按下一交易日行情校验停牌、开盘价和涨停状态，跳过不可买股票，沿排名递补至 TopK 或可买股票耗尽。"}
+                        : "系统按下一交易日行情检查停牌、开盘价是否有效，以及开盘价是否达到涨停价，跳过不可买股票，沿排名递补至 TopK 或可买股票耗尽。"}
                       单股计划权重为 <Text strong>{fmtPercent(screenSummary?.planned_weight_per_stock, 2)}</Text>，取实际入选数量等权值与单股权重上限的较小值。
                       展开下方股票行可查看各因子的分数和加权贡献。
                     </Typography.Paragraph>

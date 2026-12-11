@@ -192,8 +192,7 @@ export type CompositionScreenFactor = {
 export type CompositionScreen = CompositionScreenSummary & {
   market_state?: {
     available: boolean; reason?: string; signal_date?: string; state?: string;
-    return_20d?: number; volatility_ratio?: number; rising_ratio?: number | null; sample_start?: string;
-    factors?: { factor_id: string; days: number; rank_ic: number | null; positive_ratio: number | null; assessment: string }[];
+    return_20d?: number; volatility_ratio?: number; rising_ratio?: number | null;
   };
   panel_end_date: string | null;
   top_k: number;

@@ -15,6 +15,7 @@ from typing import Any, Iterable, TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from custom_bt.engine import execution_price_limits
 from custom_bt.market_state import analyze_market_state
 from custom_bt.portfolio_selection import (
     select_ranked_codes,
@@ -32,11 +33,6 @@ def _finite(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if np.isfinite(number) else None
-
-
-def _flag(value: Any, expected: float = 1.0) -> bool:
-    number = _finite(value)
-    return bool(number is not None and number == expected)
 
 
 def _ymd(value: Any) -> str | None:
@@ -75,7 +71,8 @@ def _execution_status(
     open_price = _finite(row.get("open"))
     if open_price is None or open_price <= 0:
         return False, "next_open_missing"
-    if _flag(row.get("if_up")):
+    _, limit_up = execution_price_limits(row)
+    if open_price >= limit_up:
         return False, "next_open_limit_up"
     return True, None
 
@@ -264,7 +261,7 @@ def build_latest_screen(
     rows = [row_payload(record, include_contributions=True) for record in records[:limit]]
     buyable_count = None if next_date is None else int(sum(1 for row in flat_rows if row["selected"] and row["buyable_next_open"] is True))
     return {
-        "market_state": analyze_market_state(data, components, signal_date),
+        "market_state": analyze_market_state(data, signal_date),
         "signal_date": _ymd(signal_date),
         "execution_date": _ymd(next_date),
         "execution_pending": next_date is None,

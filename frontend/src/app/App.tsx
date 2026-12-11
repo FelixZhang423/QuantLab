@@ -21,6 +21,7 @@ const DataOverviewPage = lazy(() => import("../features/data-browser").then((m) 
 const FieldsPage = lazy(() => import("../features/data-browser").then((m) => ({ default: m.FieldsPage })));
 const StocksPage = lazy(() => import("../features/data-browser").then((m) => ({ default: m.StocksPage })));
 const OperatorsPage = lazy(() => import("../features/data-browser").then((m) => ({ default: m.OperatorsPage })));
+const StockRiskPage = lazy(() => import("../features/stock-risk/StockRiskPage").then((m) => ({ default: m.StockRiskPage })));
 const PoolsPage = lazy(() => import("../features/pools").then((m) => ({ default: m.PoolsPage })));
 const FactorGenerationPage = lazy(() => import("../features/factor-generation").then((m) => ({ default: m.FactorGenerationPage })));
 const FactorLibraryPage = lazy(() => import("../features/factor-library/FactorLibraryPage").then((m) => ({ default: m.FactorLibraryPage })));
@@ -64,6 +65,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     { key: "stock-group", icon: <DatabaseOutlined />, label: "股票管理", children: [
       { key: "stocks", label: "股票预览" },
       { key: "pools", label: "股票池创建" },
+      { key: "stock_risk", label: "股票风险分层" },
     ] },
     { key: "research", icon: <ExperimentOutlined />, label: "因子研究", children: [
       { key: "factor_generation", label: "因子生成" },
@@ -90,6 +92,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     result: { title: "回测结果", subtitle: "指标、净值、年度表现与结果文件" },
     data_overview: { title: "数据总览", subtitle: "ClickHouse 数据规模与研究快照" },
     fields: { title: "数据字段", subtitle: "可用于因子表达式的字段" },
+    stock_risk: { title: "股票风险分层", subtitle: "按股票池评估历史回撤和风险分组" },
     stocks: { title: "股票预览", subtitle: "公司 ClickHouse 股票行情概览" },
     operators: { title: "操作符", subtitle: "Brain 风格表达式算子" },
     pools: { title: "股票池创建", subtitle: "创建与查看命名股票池" },
@@ -116,6 +119,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     data_overview: <DataOverviewPage navigate={navigatePages} />,
     fields: <FieldsPage />,
     stocks: <StocksPage />,
+    stock_risk: <StockRiskPage />,
     operators: <OperatorsPage />,
     pools: <PoolsPage navigate={navigatePages} />,
     factor_library: <FactorLibraryPage key={page === "factor_library" ? selectedRunKey ?? "factors" : "factors"} initialTab={page === "factor_library" ? selectedRunKey : undefined} navigate={navigatePages} />,
@@ -131,7 +135,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     <Layout className="app-shell">
       <Sider width={220} collapsedWidth={72} collapsed={collapsed} className="app-sider">
         <div className="sider-brand"><Brand light /></div>
-        <Menu theme="dark" mode="inline" selectedKeys={[page]} defaultOpenKeys={["data", "stock-group", "research", "backtest-group", "composition-group"]} items={menuItems} onClick={({ key }) => { if (["tasks", "backtest", "result", "data_overview", "fields", "stocks", "operators", "pools", "factor_library", "factor_generation", "factor_backtest", "composition", "composition_results", "users", "audit"].includes(key)) navigate(key as Page); }} />
+        <Menu theme="dark" mode="inline" selectedKeys={[page]} defaultOpenKeys={["data", "stock-group", "research", "backtest-group", "composition-group"]} items={menuItems} onClick={({ key }) => { if (["tasks", "backtest", "result", "data_overview", "fields", "stocks", "stock_risk", "operators", "pools", "factor_library", "factor_generation", "factor_backtest", "composition", "composition_results", "users", "audit"].includes(key)) navigate(key as Page); }} />
         <div className="sider-version">{!collapsed && <Text>QuantLab Prototype</Text>}<Tag>v0.9</Tag></div>
       </Sider>
       <Layout>

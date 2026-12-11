@@ -260,8 +260,8 @@ class FactorCompositionTests(unittest.TestCase):
                 {"date": "2024-01-02", "code": "000002", "open": 20.0, "Ifsuspend": 0, "if_up": 0},
                 {"date": "2024-01-02", "code": "000003", "open": 30.0, "Ifsuspend": 0, "if_up": 0},
                 {"date": "2024-01-03", "code": "000001", "open": 10.0, "Ifsuspend": 1, "if_up": 0},
-                {"date": "2024-01-03", "code": "000002", "open": 20.0, "Ifsuspend": 0, "if_up": 0},
-                {"date": "2024-01-03", "code": "000003", "open": 30.0, "Ifsuspend": 0, "if_up": 1},
+                {"date": "2024-01-03", "code": "000002", "open": 20.0, "close": 22.0, "Ifsuspend": 0, "if_up": 1, "limit_up_price": 22.0},
+                {"date": "2024-01-03", "code": "000003", "open": 30.0, "Ifsuspend": 0, "if_up": 0, "limit_up_price": 30.0},
             ]
         )
         signal = pd.Timestamp("2024-01-02")
@@ -375,7 +375,7 @@ class FactorCompositionTests(unittest.TestCase):
                 {"date": "2024-01-02", "code": "000001", "open": 10.0, "Ifsuspend": 0, "if_up": 0},
                 {"date": "2024-01-02", "code": "000002", "open": 20.0, "Ifsuspend": 0, "if_up": 0},
                 {"date": "2024-01-02", "code": "000003", "open": 30.0, "Ifsuspend": 0, "if_up": 0},
-                {"date": "2024-01-03", "code": "000001", "open": 10.5, "Ifsuspend": 0, "if_up": 1},
+                {"date": "2024-01-03", "code": "000001", "open": 10.5, "Ifsuspend": 0, "limit_up_price": 10.5},
                 {"date": "2024-01-03", "code": "000002", "open": 20.5, "Ifsuspend": 0, "if_up": 0},
                 {"date": "2024-01-03", "code": "000003", "open": 30.5, "Ifsuspend": 0, "if_up": 0},
             ]
