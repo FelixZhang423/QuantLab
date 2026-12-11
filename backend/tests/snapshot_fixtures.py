@@ -18,6 +18,10 @@ def write_company_fixture(source, snapshot_root, **unused):
     for name in ("Ifsuspend","if_up","if_down"):
         if name not in _FRAME:
             _FRAME[name] = 0
+    if "ycp" not in _FRAME:
+        _FRAME["ycp"] = float("nan")
+    if "ListedDate" not in _FRAME:
+        _FRAME["ListedDate"] = pd.NaT
     snapshot_root = Path(snapshot_root)
     snapshot_root.mkdir(parents=True,exist_ok=True)
     _FRAME.to_parquet(snapshot_root / "fixture.parquet",index=False)

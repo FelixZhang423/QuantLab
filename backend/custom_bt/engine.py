@@ -99,6 +99,18 @@ def _tradable(row: pd.Series) -> bool:
     return bool(row.get("Ifsuspend", 0) == 0 and pd.notna(row.get("open")) and row.get("open", 0) > 0)
 
 
+def execution_price_limits(row: pd.Series) -> tuple[float, float]:
+    """Return known open-price bounds; unavailable sides have infinite bounds."""
+    status = row.get("price_limit_status")
+    if isinstance(status, str) and status == "unlimited":
+        return -math.inf, math.inf
+    lower = row.get("limit_down_price")
+    upper = row.get("limit_up_price")
+    lower = float(lower) if pd.notna(lower) and 0 < float(lower) < math.inf else -math.inf
+    upper = float(upper) if pd.notna(upper) and 0 < float(upper) < math.inf else math.inf
+    return (lower, upper) if lower <= upper else (-math.inf, math.inf)
+
+
 def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: BacktestConfig) -> BacktestResult:
     if config.rebalance_freq not in {"1D", "1W", "2W", "1M"} or config.price != "next_open":
         raise ValueError("Supported rebalance_freq: 1D/1W/2W/1M; price must be next_open")
@@ -143,6 +155,9 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
     position_rows: List[Dict[str, object]] = []
     prev_account = cash
     last_prices: Dict[str, float] = {}
+    missing_limit_buys = 0
+    missing_limit_sells = 0
+    estimated_limits = 0
 
     for i, date in enumerate(dates):
         date = pd.Timestamp(date)
@@ -188,7 +203,12 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 row = next_panel.loc[code]
                 if not _tradable(row):
                     continue
-                if config.exclude_limit_up_buy and row.get("if_up", 0) == 1 and code not in holdings:
+                _, upper = execution_price_limits(row)
+                status = str(row.get("price_limit_status", ""))
+                if config.exclude_limit_up_buy and status != "unlimited":
+                    missing_limit_buys += int(not math.isfinite(upper))
+                    estimated_limits += int(status == "estimated")
+                if config.exclude_limit_up_buy and float(row["open"]) >= upper and code not in holdings:
                     continue
                 candidates.append(code)
                 if len(candidates) >= capacity:
@@ -212,13 +232,19 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 row = next_panel.loc[code]
                 if not _tradable(row):
                     continue
-                if config.exclude_limit_down_sell and row.get("if_down", 0) == 1:
-                    continue
-                price = float(row["open"]) * (1.0 - config.slippage)
-                target_shares = target_value.get(code, 0.0) / float(row["open"])
+                open_price = float(row["open"])
+                target_shares = target_value.get(code, 0.0) / open_price
                 shares = max(shares - target_shares, 0.0)
                 if shares <= 0:
                     continue
+                lower, upper = execution_price_limits(row)
+                status = str(row.get("price_limit_status", ""))
+                if config.exclude_limit_down_sell and status != "unlimited":
+                    missing_limit_sells += int(not math.isfinite(lower))
+                    estimated_limits += int(status == "estimated")
+                if config.exclude_limit_down_sell and open_price <= lower:
+                    continue
+                price = min(upper, max(lower, open_price * (1.0 - config.slippage)))
                 amount = shares * price
                 fees = _trade_fees(amount, "sell", config)
                 fee = fees["cost"]
@@ -233,9 +259,11 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
 
             for code, target in target_value.items():
                 row = next_panel.loc[code]
-                if config.exclude_limit_up_buy and row.get("if_up", 0) == 1:
+                open_price = float(row["open"])
+                lower, upper = execution_price_limits(row)
+                if config.exclude_limit_up_buy and open_price >= upper:
                     continue
-                price = float(row["open"]) * (1.0 + config.slippage)
+                price = min(upper, max(lower, open_price * (1.0 + config.slippage)))
                 current_shares = holdings.get(code, 0.0)
                 current_value = current_shares * price
                 diff_value = target - current_value
@@ -287,6 +315,9 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
     positions = pd.DataFrame(position_rows)
     trades = pd.DataFrame(trade_rows)
     summary = performance_summary(daily_report, config.initial_cash)
+    summary.update(missing_limit_buy_checks=missing_limit_buys,
+                   missing_limit_sell_checks=missing_limit_sells,
+                   estimated_limit_checks=estimated_limits)
     annual = annual_metrics(daily_report)
     return BacktestResult(daily_report=daily_report, positions=positions, trades=trades, summary=summary, annual=annual)
 

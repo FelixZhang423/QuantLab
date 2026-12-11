@@ -37,7 +37,7 @@ def _panel() -> pd.DataFrame:
                     "if_down": 0,
                 }
             )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows).assign(ycp=float("nan"), ListedDate=pd.NaT)
 
 
 def _company_pool(root: Path, signature: str = company_source.SOURCE_SIGNATURE) -> Path:

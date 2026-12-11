@@ -1,4 +1,5 @@
 import { RandomTopKComparison } from "./RandomTopKComparison";
+import { ExecutionLimitNotice } from "./ExecutionLimitNotice";
 import { useEffect, useState } from "react";
 import {
   Alert, Button, Card, Col, Descriptions, Divider, Empty, Flex, Input, Result, Row, Segmented, Select,
@@ -182,6 +183,7 @@ function RealResultView({
           { key: "weight", label: "单票权重上限", children: formatPercentValue(backtest.max_weight_per_stock) },
         ]} />
       </Card>
+      <ExecutionLimitNotice summary={detail.summary} />
       <div className="result-metrics-row">
         <RealMetric title="年化收益" value={metrics.annual} tone="green" />
         <RealMetric title="夏普比率" value={metrics.sharpe} suffix="" tone="blue" />

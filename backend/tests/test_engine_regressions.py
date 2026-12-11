@@ -42,3 +42,45 @@ def test_retained_overweight_name_is_trimmed():
 def test_unsupported_execution_config_is_rejected(options):
     with pytest.raises(ValueError):
         run([("2024-01-01", "1", 10, 10, 1, 0)], **options)
+
+
+def test_execution_uses_trading_day_open_and_limits():
+    panel = pd.DataFrame([
+        ("2024-01-01", "600001", 10, 10, 11, 9, 1, 0, 3),
+        ("2024-01-01", "300001", 10, 10, 12, 8, 1, 0, 2),
+        ("2024-01-01", "600002", 10, 10, 11, 9, 1, 0, 1),
+        ("2024-01-02", "600001", 11, 11, 11, 9, 1, 0, 3),
+        ("2024-01-02", "300001", 11, 12, 12, 8, 1, 0, float("nan")),
+        ("2024-01-02", "600002", 10.99, 11, 11, 9, 1, 0, float("nan")),
+        ("2024-01-03", "300001", 8, 8, 12, 8, 0, 0, float("nan")),
+        ("2024-01-03", "600002", 9.01, 9, 11, 9, 0, 1, float("nan")),
+    ], columns=["date", "code", "open", "close", "limit_up_price", "limit_down_price", "if_up", "if_down", "alpha"])
+    config = BacktestConfig("2024-01-01", "2024-01-03", top_k=3,
+                            slippage=0.01, max_weight_per_stock=0.3)
+    result = run_backtest(panel, panel[["date", "code", "alpha"]], config)
+    trades = result.trades.set_index(["side", "code"])
+    assert set(trades.index) == {("buy", "300001"), ("buy", "600002"), ("sell", "600002")}
+    assert trades.loc[("buy", "600002"), "price"] == pytest.approx(11)
+    assert trades.loc[("sell", "600002"), "price"] == pytest.approx(9)
+    assert result.positions.loc[result.positions.date == pd.Timestamp("2024-01-03"), "code"].tolist() == ["300001"]
+
+
+def test_missing_and_unlimited_are_distinct_and_limit_switch_only_controls_blocking():
+    panel = pd.DataFrame([
+        ("2024-01-01", code, 10, 10, upper, lower, status, 1)
+        for code, upper, lower, status in [
+            ("600001", None, None, "missing"),
+            ("600002", None, None, "unlimited"),
+            ("600003", 10, 8, "limited"),
+        ]
+    ], columns=["date", "code", "open", "close", "limit_up_price", "limit_down_price", "price_limit_status", "alpha"])
+    panel = pd.concat([panel, panel.assign(date="2024-01-02")], ignore_index=True)
+    config = BacktestConfig("2024-01-01", "2024-01-02", top_k=3, slippage=0.01)
+    scores = panel[["date", "code", "alpha"]]
+    result = run_backtest(panel, scores, config)
+    assert set(result.trades.code) == {"600001", "600002"}
+    assert result.summary["missing_limit_buy_checks"] == 1
+    config.exclude_limit_up_buy = False
+    result = run_backtest(panel, scores, config)
+    assert result.trades.set_index("code").loc["600003", "price"] == 10
+    assert result.summary["missing_limit_buy_checks"] == 0

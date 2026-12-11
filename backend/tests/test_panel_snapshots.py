@@ -6,6 +6,7 @@ import pytest
 from custom_bt.engine import BacktestConfig
 from repositories import company_source, snapshot_store
 from repositories.panel_store import expression_fields, expression_lookback, load_panel_for_pool
+from repositories.price_limits import add_price_limits
 
 
 pytestmark = pytest.mark.usefixtures("offline_clickhouse_settings")
@@ -36,6 +37,7 @@ def test_snapshot_panel_projects_columns_and_reuses_offline(tmp_path, panel_sour
                                     pool_id="p", snapshot_root=tmp_path,
                                     snapshot_id=manifest["snapshot_id"], lookback_days=2)
     assert "volume" not in panel
+    assert panel.price_limit_status.eq("missing").all()
     assert panel.date.min() == pd.Timestamp("2024-01-08")
     assert panel.attrs["snapshot_id"] == manifest["snapshot_id"]
 
@@ -49,6 +51,24 @@ def test_fresh_snapshot_plans_nested_expression_warmup(tmp_path, panel_source):
                                 lookback_days=expression_lookback([expression]))
     assert panel_source[0][0] < "2024-01-10"
     assert len(panel[panel.date < "2024-01-10"]) == 8
+
+
+def test_fallback_limit_prices_follow_board_listing_date_and_tick():
+    frame = pd.DataFrame({
+        "code": ["600001", "300001", "688001", "920001", "688002", "600002", "600003"],
+        "date": pd.Timestamp("2026-11-09"),
+        "ListedDate": [pd.Timestamp("2023-01-06")] * 4 + [
+            pd.Timestamp("2026-11-09"), pd.NaT, pd.Timestamp("2023-01-06"),
+        ],
+        "ycp": [10, 10, 10, 10.05, 10, 10, 10],
+        "limit_up_price": [None] * 6 + [10.50],
+        "limit_down_price": [None] * 6 + [9.50],
+    })
+    enriched = add_price_limits(frame)
+    assert enriched.limit_up_price.iloc[:4].tolist() == [11, 12, 12, 13.07]
+    assert enriched.limit_down_price.iloc[:4].tolist() == [9, 8, 8, 7.04]
+    assert enriched.price_limit_status.tolist() == ["estimated"] * 4 + ["unlimited", "missing", "limited"]
+    assert enriched.limit_up_price.iloc[-1] == 10.50
 
 
 def test_old_sources_and_incompatible_snapshot_are_explicit_errors(tmp_path, panel_source):

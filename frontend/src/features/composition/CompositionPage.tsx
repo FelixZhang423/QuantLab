@@ -1,4 +1,5 @@
 import { marketHypothesis } from "./marketHypothesis";
+import { ExecutionLimitNotice } from "../results/ExecutionLimitNotice";
 import type { LibrarySelection } from "../factor-library/selection";
 import { fetchOfficialFactors, type Factor } from "../factor-library/api";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1015,6 +1016,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                 <Col span={6}><Card className="metric-card metric-violet"><Statistic title="组合 ICIR" value={fmtNumber(detail.result.composition_metrics.icir, 2)} /></Card></Col>
                 <Col span={6}><Card className="metric-card metric-cyan"><Statistic title="参与因子数" value={detail.weights.length} suffix="个" /></Card></Col>
               </Row>
+              <ExecutionLimitNotice summary={detail.result.backtest_summary} />
               <Row gutter={12} className="note-action">
                 <Col span={6}><Card className="metric-card metric-green"><Statistic title="年化收益" value={fmtPercent(detail.result.backtest_summary.annual_return)} /></Card></Col>
                 <Col span={6}><Card className="metric-card metric-blue"><Statistic title="夏普" value={fmtNumber(detail.result.backtest_summary.sharpe, 2)} /></Card></Col>

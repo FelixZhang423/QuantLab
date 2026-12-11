@@ -5,6 +5,7 @@ import pandas as pd
 
 from repositories import company_source, snapshot_store
 from repositories.local_store import normalize_code
+from repositories.price_limits import PRICE_LIMIT_COLUMNS, add_price_limits
 import ast
 from custom_bt.engine import BacktestConfig
 
@@ -83,12 +84,18 @@ def load_panel_for_pool(source, codes, config: BacktestConfig, *, pool_id="",
         # Calendar margin covers weekends/holidays; missing listing history remains NaN.
         request_config = replace(config, start_date=str((pd.Timestamp(config.start_date)
                                  - pd.Timedelta(days=lookback_days * 3 + 30)).date()))
-    manifest = resolve_panel_snapshot(source, codes, request_config, pool_id=pool_id, fields=fields,
+    limit_inputs = {"ycp", "ListedDate"}
+    requested_fields = set(fields or [])
+    if snapshot_id is None:
+        requested_fields |= limit_inputs
+    manifest = resolve_panel_snapshot(source, codes, request_config, pool_id=pool_id, fields=requested_fields,
                                       snapshot_root=snapshot_root, snapshot_id=snapshot_id, as_of=as_of)
     snapshot_id = manifest["snapshot_id"]
-    columns = ["date", "code", *sorted(set(fields or []) | {"open", "close", "Ifsuspend", "if_up", "if_down"})]
+    limit_fields = (limit_inputs | set(PRICE_LIMIT_COLUMNS)) & set(manifest["fields"])
+    columns = ["date", "code", *sorted(requested_fields | limit_fields | {"open", "close", "Ifsuspend", "if_up", "if_down"})]
     panel = snapshot_store.load_snapshot(snapshot_id, columns=columns, snapshot_root=snapshot_root)
     panel["date"] = pd.to_datetime(panel["date"])
+    panel = add_price_limits(panel)
     panel = panel.sort_values(["code", "date"])
     if lookback_days and pd.Timestamp(manifest["start_date"]) >= pd.Timestamp(config.start_date):
         raise ValueError("Snapshot lacks requested expression warmup; explicitly create an earlier snapshot")

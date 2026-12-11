@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ExecutionLimitNotice } from "./ExecutionLimitNotice";
 import {
   Alert, Button, Card, Descriptions, Skeleton, Space, Table, Tag, Tooltip, Typography,
 } from "antd";
@@ -500,8 +501,13 @@ export function BacktestBatchPanel({
   algorithm: string;
   onOpenResult?: (runKey: string) => void;
 }) {
+  const limitChecks = rows.reduce<Record<string, number>>((totals, row) => ({
+    missing_limit_buy_checks: totals.missing_limit_buy_checks + (metricNumber(row.backtest_missing_limit_buy_checks) ?? 0),
+    missing_limit_sell_checks: totals.missing_limit_sell_checks + (metricNumber(row.backtest_missing_limit_sell_checks) ?? 0),
+  }), { missing_limit_buy_checks: 0, missing_limit_sell_checks: 0 });
   return (
     <Space direction="vertical" size={12} className="full-width">
+      <ExecutionLimitNotice summary={limitChecks} />
       <Space wrap size={6}>
         <Tag color="blue">批次 {batch.backtest_id}</Tag>
         <Tag>区间 {batch.start_date ?? "—"} ~ {batch.end_date ?? "—"}</Tag>
