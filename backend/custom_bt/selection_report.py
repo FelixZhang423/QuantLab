@@ -38,15 +38,23 @@ def period_performance(daily: pd.DataFrame, diagnostics: dict | None) -> list[di
         return value if math.isfinite(value) else None
 
     periods = []
-    for start, following in zip(starts, starts[1:] + [len(report)]):
+    next_execution = len(report)
+    for start in reversed(starts):
         day = dates.iloc[start]
-        before, end = report.iloc[start - 1], report.iloc[following - 1]
-        factor = account_change(before, end, "account")
-        benchmark = account_change(before, end, "benchmark_account")
         saved = (diagnostics or {}).get(day, {})
+        skipped = bool(saved.get("skip_reason"))
+        following = next_execution
+        before, end = report.iloc[start - 1], report.iloc[following - 1]
+        factor = None if skipped else account_change(before, end, "account")
+        benchmark = None if skipped else account_change(before, end, "benchmark_account")
         periods.append({"signal_date": dates.iloc[start - 1], "execution_date": day,
-                        "end_date": dates.iloc[following - 1], "trade_count": int(report.iloc[start]["trade_count"]),
+                        "end_date": None if skipped else dates.iloc[following - 1],
+                        "trade_count": int(report.iloc[start]["trade_count"]),
                         "buy_count": saved.get("buy_count"), "factor_return": factor, "benchmark_return": benchmark,
                         "excess_return": factor - benchmark if factor is not None and benchmark is not None else None,
-                        "groups": saved.get("groups", []), "last_period": following == len(report)})
+                        "groups": saved.get("groups", []), "last_period": not skipped and following == len(report),
+                        **{key: saved[key] for key in ("skip_reason", "valid_signal_count", "required_signal_count") if key in saved}})
+        if not skipped:
+            next_execution = start
+    periods.reverse()
     return periods

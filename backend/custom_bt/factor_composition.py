@@ -440,7 +440,13 @@ def _combine_weighted_alphas(components: Sequence[SelectedComponent]) -> pd.Data
         frame = component.zalpha[["date", "code", "alpha"]].copy()
         column = component.factor_id
         frame = frame.rename(columns={"alpha": column})
-        frame[column] = pd.to_numeric(frame[column], errors="coerce") * float(component.weight)
+        weight = float(component.weight)
+        # Standardization uses zero for missing values. Keep the original validity
+        # here so a stock with no contributing signal cannot enter the ranking.
+        raw = pd.to_numeric(component.alpha["alpha"], errors="coerce")
+        frame[column] = (pd.to_numeric(frame[column], errors="coerce") * weight).where(
+            np.isfinite(raw) & (weight != 0)
+        )
         frames.append(frame)
     if not frames:
         raise ValueError("composition must contain at least one component")
@@ -449,8 +455,7 @@ def _combine_weighted_alphas(components: Sequence[SelectedComponent]) -> pd.Data
     for frame in frames[1:]:
         merged = merged.merge(frame, on=["date", "code"], how="outer")
         value_cols.append(frame.columns[-1])
-    merged[value_cols] = merged[value_cols].fillna(0.0)
-    merged["alpha"] = merged[value_cols].sum(axis=1)
+    merged["alpha"] = merged[value_cols].sum(axis=1, min_count=1)
     return merged[["date", "code", "alpha"]]
 
 

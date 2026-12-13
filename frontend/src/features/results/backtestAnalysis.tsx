@@ -74,6 +74,10 @@ const VERDICT_META: Record<BacktestVerdict, { label: string; color: string }> = 
 };
 
 const VERDICT_ORDER: Record<BacktestVerdict, number> = { usable: 0, watch: 1, unusable: 2 };
+const MIN_ANNUAL_RETURN = 0.10;
+const MAX_DAILY_TURNOVER = 0.08;
+const annualThreshold = `${MIN_ANNUAL_RETURN * 100}%`;
+const turnoverThreshold = `${MAX_DAILY_TURNOVER * 100}%`;
 
 export function judgeBacktestRow(row: FactorBacktestRow): FactorVerdict {
   const annual = metricNumber(row.backtest_annual_return);
@@ -83,13 +87,13 @@ export function judgeBacktestRow(row: FactorBacktestRow): FactorVerdict {
   const expression = String(row.expression ?? row.canonical_expression ?? "");
   const reasons: string[] = [];
   if (annual == null) reasons.push("缺少年化收益");
-  else if (annual < 0.05) reasons.push(`年化 ${(annual * 100).toFixed(1)}% < 5%`);
+  else if (annual < MIN_ANNUAL_RETURN) reasons.push(`年化 ${(annual * 100).toFixed(1)}% < ${annualThreshold}`);
   if (sharpe == null) reasons.push("缺少 夏普比率");
   else if (sharpe < 0.6) reasons.push(`夏普比率 ${sharpe.toFixed(2)} < 0.6`);
   if (drawdown == null) reasons.push("缺少最大回撤");
   else if (drawdown < -0.35) reasons.push(`最大回撤 ${(drawdown * 100).toFixed(1)}% 超过 -35%`);
   if (turnover == null) reasons.push("缺少换手率");
-  else if (turnover > 0.05) reasons.push(`日均换手 ${(turnover * 100).toFixed(1)}% > 5%`);
+  else if (turnover > MAX_DAILY_TURNOVER) reasons.push(`日均换手 ${(turnover * 100).toFixed(1)}% > ${turnoverThreshold}`);
   const usable = reasons.length === 0;
   const watch = annual != null && sharpe != null && annual > 0 && sharpe >= 0.3;
   const verdict: BacktestVerdict = usable ? "usable" : watch ? "watch" : "unusable";
@@ -116,7 +120,7 @@ const meanOf = (values: (number | null)[]): number | null => {
 const pct = (value: number | null, digits = 1) => (value == null ? "—" : `${(value * 100).toFixed(digits)}%`);
 const num = (value: number | null, digits = 2) => (value == null ? "—" : value.toFixed(digits));
 
-const METRIC_THRESHOLDS = "本平台将年化收益不低于 5%、夏普比率 不低于 0.6、最大回撤幅度不超过 35%、日均换手不超过 5% 作为同时满足的可用门槛。未达可用门槛但年化收益为正且 夏普比率 不低于 0.3 时，列为观察；其余列为不可用。关键指标缺失会影响判定。胜率、成本、卡玛比率、持仓及交易数据用于辅助解读，未设置独立的准入门槛。这些门槛是本平台的预设筛选规则。";
+const METRIC_THRESHOLDS = `本平台将年化收益不低于 ${annualThreshold}、夏普比率 不低于 0.6、最大回撤幅度不超过 35%、日均换手不超过 ${turnoverThreshold} 作为同时满足的可用门槛。未达可用门槛但年化收益为正且 夏普比率 不低于 0.3 时，列为观察；其余列为不可用。关键指标缺失会影响判定。胜率、成本、卡玛比率、持仓及交易数据用于辅助解读，未设置独立的准入门槛。这些门槛是本平台的预设筛选规则。`;
 
 function PerformanceText({ text }: { text: string }) {
   const sentences = text.match(/[^。]+。?/g) ?? [text];
@@ -163,13 +167,13 @@ function ExpertNarrative({ paragraphs, suggestion, verdict }: {
         }}>{index === 0 ? <>
           本平台要求以下指标同时满足可用门槛：
           <span style={{ display: "block", margin: "6px 0 12px", overflowX: "auto", whiteSpace: "nowrap" }}>
-            <Text strong>年化收益 ≥ 5%</Text>
+            <Text strong>年化收益 ≥ {annualThreshold}</Text>
             <Text type="secondary">　·　</Text>
             <Text strong>夏普比率 ≥ 0.6</Text>
             <Text type="secondary">　·　</Text>
             <Text strong>最大回撤幅度 ≤ 35%</Text>
             <Text type="secondary">　·　</Text>
-            <Text strong>日均换手 ≤ 5%</Text>
+            <Text strong>日均换手 ≤ {turnoverThreshold}</Text>
           </span>
           <span style={{ display: "block", marginBottom: 12 }}>
             <span style={{ display: "block" }}><Text strong>年化收益</Text>：将回测区间收益折算到一年，反映收益水平；短区间的折算值对样本更敏感。</span>
@@ -298,40 +302,15 @@ export function buildBacktestAnalysis(
 
 /* ---------- 组件 ---------- */
 
-const analysisColumns: TableColumnsType<FactorVerdict> = [
-  { title: "因子 ID", dataIndex: "factor_id", width: 200, render: (v) => <Text code style={{ whiteSpace: "nowrap" }}>{v}</Text> },
-  { title: "表达式", dataIndex: "expression", ellipsis: true, render: (v) => <Text code>{v}</Text> },
+const batchColumns: TableColumnsType<FactorBacktestRow> = [
+  { title: "因子 ID", dataIndex: "factor_id", width: 200, render: (v) => <Text code style={{ whiteSpace: "nowrap" }}>{String(v ?? "—")}</Text> },
+  { title: "表达式", dataIndex: "expression", ellipsis: true, render: (v) => <Text code>{String(v ?? "—")}</Text> },
   {
     title: "类别",
     dataIndex: "category",
     width: 100,
-    render: (value: string) => <Tag>{value}</Tag>,
+    render: (_, row) => <Tag>{judgeBacktestRow(row).category}</Tag>,
   },
-  { title: "年化", dataIndex: "annual", width: 90, align: "right", render: (v: number | null) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`) },
-  { title: "夏普比率", dataIndex: "sharpe", width: 90, align: "right", render: (v: number | null) => (v == null ? "—" : v.toFixed(2)) },
-  { title: "最大回撤", dataIndex: "drawdown", width: 100, align: "right", render: (v: number | null) => (v == null ? "—" : <Text type="danger">{(v * 100).toFixed(1)}%</Text>) },
-  ...([
-    ["calmar", "卡玛比率", 2], ["holding", "平均持仓数", 2], ["trades", "交易次数", 0],
-  ] as const).map(([key, title, digits]) => ({
-    title, dataIndex: key, width: 112, align: "right" as const,
-    sorter: (a: FactorVerdict, b: FactorVerdict) => (a[key] ?? -Infinity) - (b[key] ?? -Infinity),
-    render: (value: number | null) => num(value, digits),
-  })),
-  {
-    title: "判定",
-    dataIndex: "verdict",
-    width: 100,
-    render: (value: BacktestVerdict, record) => (
-      <Tooltip title={record.reasons.join("；")}>
-        <Tag color={VERDICT_META[value].color}>{VERDICT_META[value].label}</Tag>
-      </Tooltip>
-    ),
-  },
-];
-
-const batchColumns: TableColumnsType<FactorBacktestRow> = [
-  { title: "因子 ID", dataIndex: "factor_id", width: 200, render: (v) => <Text code style={{ whiteSpace: "nowrap" }}>{String(v ?? "—")}</Text> },
-  { title: "表达式", dataIndex: "expression", ellipsis: true, render: (v) => <Text code>{String(v ?? "—")}</Text> },
   {
     title: "年化收益", key: "annual", align: "right", width: 100,
     sorter: (a, b) => (metricNumber(a.backtest_annual_return) ?? -Infinity) - (metricNumber(b.backtest_annual_return) ?? -Infinity),
@@ -354,6 +333,14 @@ const batchColumns: TableColumnsType<FactorBacktestRow> = [
     sorter: (a: FactorBacktestRow, b: FactorBacktestRow) => (metricNumber(a[key]) ?? -Infinity) - (metricNumber(b[key]) ?? -Infinity),
     render: (_: unknown, row: FactorBacktestRow) => num(metricNumber(row[key]), digits),
   })),
+  {
+    title: "判定", key: "verdict", width: 100,
+    render: (_, row) => {
+      const { verdict, reasons } = judgeBacktestRow(row);
+      const { color, label } = VERDICT_META[verdict];
+      return <Tooltip title={reasons.join("；")}><Tag color={color}>{label}</Tag></Tooltip>;
+    },
+  },
 ];
 
 export function BacktestAnalysisCard({ batch, rows, failures, algorithm }: {
@@ -413,7 +400,6 @@ export function BacktestAnalysisCard({ batch, rows, failures, algorithm }: {
         ]} />
         <ExpertNarrative paragraphs={analysis.summary} suggestion={analysis.suggestion}
           verdict={analysis.usable > 0 ? "usable" : analysis.watch > 0 ? "watch" : "unusable"} />
-        <Table rowKey="factor_id" size="small" pagination={false} columns={analysisColumns} dataSource={analysis.factors} scroll={{ x: 1230 }} />
         <div>
           <Text strong>分析说明</Text>
           <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
@@ -466,7 +452,7 @@ export function BacktestBatchPanel({
             ),
           }] : []),
         ]}
-        dataSource={rows} pagination={false} scroll={{ x: 1020 }}
+        dataSource={rows} pagination={false} scroll={{ x: 1450 }}
       />
       <BacktestAnalysisCard batch={batch} rows={rows} failures={batch.failed ?? failures.length} algorithm={algorithm} />
       {failures.length > 0 && (

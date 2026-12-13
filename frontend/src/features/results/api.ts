@@ -47,7 +47,10 @@ export type BacktestInterpretation = {
 };
 
 export type RebalancePeriod = {
-  signal_date: string; execution_date: string; end_date: string; trade_count: number; buy_count: number | null;
+  signal_date: string; execution_date: string; end_date: string | null; trade_count: number; buy_count: number | null;
+  skip_reason?: string;
+  valid_signal_count?: number;
+  required_signal_count?: number;
   factor_return: number | null; benchmark_return: number | null; excess_return: number | null;
   last_period: boolean;
   groups: { group: "high" | "middle" | "low"; ranked: number; count: number; return: number | null }[];

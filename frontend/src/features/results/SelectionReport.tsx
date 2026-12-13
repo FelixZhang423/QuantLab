@@ -36,14 +36,18 @@ export function RebalanceDetails({ detail }: { detail: ResultDetail }) {
   const periods = detail.rebalance_periods ?? [];
   return <Card title="调仓明细">
     {periods.length === 0 ? <Empty description="暂无可用的调仓记录" /> : <>
-      <Text type="secondary">账户收益按成交日前一交易日收盘至本期最后一个交易日收盘计算，计入成交费用。末期截至回测结束日。</Text>
+      <Text type="secondary">账户收益按计划成交日前一交易日收盘至本期最后一个交易日收盘计算，计入成交费用。跳过的调仓日沿用原持仓，收益归入原持有期。末期截至回测结束日。</Text>
       <Table<RebalancePeriod> size="small" rowKey="execution_date" dataSource={periods}
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
-        expandable={{ expandedRowRender: row => <StockFills runKey={detail.run_key} day={row.execution_date} /> }}
+        expandable={{ rowExpandable: row => !row.skip_reason, expandedRowRender: row => <StockFills runKey={detail.run_key} day={row.execution_date} /> }}
         columns={[
           { title: "信号日", dataIndex: "signal_date" },
-          { title: "成交日", dataIndex: "execution_date" },
-          { title: "持有期截至", dataIndex: "end_date", render: (value, row) => <>{value}{row.last_period && <Tag style={{ marginLeft: 6 }}>末期</Tag>}</> },
+          { title: "计划成交日", dataIndex: "execution_date" },
+          { title: "有效信号数", dataIndex: "valid_signal_count", align: "right", render: (value, row) =>
+            value == null ? "—" : row.required_signal_count == null ? value : `${value} / 至少 ${row.required_signal_count}` },
+          { title: "调仓说明", dataIndex: "skip_reason", render: value =>
+            value === "insufficient_signals" ? <Tag color="gold">有效信号不足，跳过并保留原持仓</Tag> : "—" },
+          { title: "持有期截至", dataIndex: "end_date", render: (value, row) => <>{value ?? "—"}{row.last_period && <Tag style={{ marginLeft: 6 }}>末期</Tag>}</> },
           { title: "实际买入股票数", dataIndex: "buy_count", align: "right", render: value => value ?? "—" },
           { title: "持有期收益", dataIndex: "factor_return", align: "right", render: pct },
           { title: "同期基准收益", dataIndex: "benchmark_return", align: "right", render: pct },

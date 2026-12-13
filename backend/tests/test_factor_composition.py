@@ -648,6 +648,16 @@ class FactorCompositionTests(unittest.TestCase):
             check_names=False,
         )
 
+        base.loc[2:, "alpha"] = float("nan")
+        scaled.loc[:1, "alpha"] = float("nan")
+        scaled.loc[3, "alpha"] = float("nan")
+        combined_with_gaps = _combine_weighted_alphas([
+            SelectedComponent(candidate_a, base, daily_cross_section_zscore(base), 1.0),
+            SelectedComponent(candidate_b, scaled, daily_cross_section_zscore(scaled), 1.0),
+        ])
+        assert combined_with_gaps["alpha"].notna().tolist() == [True, True, True, False]
+        assert combined_with_gaps.loc[2, "alpha"] == 0.0
+
     def test_forward_return_target_and_composite_metrics_follow_single_factor_horizon(self):
         panel = _targeted_panel()
         alpha = panel[["date", "code", "good_signal"]].rename(columns={"good_signal": "alpha"})

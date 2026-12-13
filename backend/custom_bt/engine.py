@@ -171,12 +171,35 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
         trade_amount = 0.0
         trade_count = 0
 
-        if date in rebalance_dates and signal_date is not None and signal_date in alpha_by_date:
+        scheduled = date in rebalance_dates and signal_date is not None
+        ranked = alpha_by_date.get(signal_date, pd.Series(dtype=float))
+        valid_signal_count = None
+        required_signal_count = None
+        skipped = False
+        if scheduled and not equal_weight:
+            universe = by_date[signal_date].index
+            ranked = ranked.reindex(universe).replace([np.inf, -np.inf], np.nan).dropna()
+            valid_signal_count = len(ranked)
+            if config.selection_mode == "threshold":
+                required_signal_count = 1
+            elif config.selection_mode == "quantile":
+                required_signal_count = math.ceil(len(universe) * config.selection_quantile)
+            else:
+                required_signal_count = min(config.top_k, len(universe))
+            skipped = valid_signal_count < required_signal_count
+            if skipped and capture_selection:
+                observations[date] = {
+                    "stocks": [], "buy_count": 0, "groups": [],
+                    "skip_reason": "insufficient_signals",
+                    "valid_signal_count": valid_signal_count,
+                    "required_signal_count": required_signal_count,
+                }
+
+        if scheduled and not skipped:
             capture = capture_selection and not equal_weight
             trade_start = len(trade_rows)
             issues = {}
             next_panel = today
-            ranked = alpha_by_date[signal_date]
             candidates = []
             if equal_weight:
                 ordered = [str(code) for code in ranked.index]
@@ -326,6 +349,8 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                     for code in sorted(selected | issues.keys() | fills.keys(), key=lambda code: (ranks.get(code, math.inf), code))
                 ]
                 observations[date] = {"signal": signal_date, "stocks": stocks,
+                                      "valid_signal_count": valid_signal_count,
+                                      "required_signal_count": required_signal_count,
                                       "buy_count": sum(any(fill["side"] == "buy" for fill in items) for items in fills.values())}
 
         for code, row in today.iterrows():
@@ -359,15 +384,14 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                    missing_limit_sell_checks=missing_limit_sells,
                    estimated_limit_checks=estimated_limits)
     annual = annual_metrics(daily_report)
-    executions = list(observations)
+    executions = [day for day, observation in observations.items() if not observation.get("skip_reason")]
     date_index = {pd.Timestamp(day): i for i, day in enumerate(dates)}
-    rebalances = {}
     for execution, following in zip(executions, executions[1:] + [None]):
         observation = observations[execution]
         end = dates[-1] if following is None else dates[date_index[following] - 1]
         observation["groups"] = rank_group_returns(alpha_by_date[observation.pop("signal")],
                                                     by_date[execution], by_date[pd.Timestamp(end)])
-        rebalances[execution.date().isoformat()] = observation
+    rebalances = {day.date().isoformat(): observation for day, observation in observations.items()}
     return BacktestResult(daily_report=daily_report, positions=positions, trades=trades, summary=summary,
                           annual=annual, rebalances=rebalances)
 
