@@ -10,7 +10,6 @@ import {
   type FactorBacktestBatch,
   type FactorBacktestFailure,
   type FactorBacktestRow,
-  type ResultDetail,
 } from "../../api/client";
 
 const { Text } = Typography;
@@ -196,71 +195,6 @@ function ExpertNarrative({ paragraphs, suggestion, verdict }: {
     ))}
     </div>
   </Card>;
-}
-
-function singleNarrative(detail: ResultDetail, verdict: FactorVerdict): string[] {
-  const annual = metricNumber(detail.summary.annual_return);
-  const sharpe = metricNumber(detail.summary.sharpe);
-  const drawdown = metricNumber(detail.summary.max_drawdown);
-  const calmar = metricNumber(detail.summary.calmar);
-  const winRate = metricNumber(detail.summary.win_rate);
-  const turnover = metricNumber(detail.summary.average_turnover);
-  const annualCost = metricNumber(detail.summary.annual_cost);
-  const totalCost = metricNumber(detail.summary.total_cost);
-  const trades = metricNumber(detail.summary.number_of_trades);
-  const holding = metricNumber(detail.summary.average_holding_count);
-  const category = detail.category;
-  const paragraphs: string[] = [];
-
-  let first = "";
-  if (annual == null) first += "缺少年化收益数据，无法判断收益能力。";
-  else if (annual < 0) first += `年化 ${pct(annual)}，因子整体在亏钱，收益端不成立。`;
-  else if (annual < 0.05) first += `年化 ${pct(annual)}，低于 5% 的可接受线，收益偏弱。`;
-  else if (annual < 0.15) first += `年化 ${pct(annual)}，收益中等。`;
-  else first += `年化 ${pct(annual)}，收益水平较高。`;
-  if (sharpe != null) {
-    if (sharpe < 0.5) first += `夏普比率 仅 ${num(sharpe)}，说明这份收益主要是靠承担波动换来的。`;
-    else if (sharpe < 1) first += `夏普比率 ${num(sharpe)} 一般，收益的稳定性还不够。`;
-    else first += `夏普比率 ${num(sharpe)} 较好，风险调整后的收益有竞争力。`;
-  }
-  if (drawdown != null) {
-    const severity = drawdown <= -0.35 ? "回撤很深，持有体验会很差" : drawdown <= -0.2 ? "回撤偏大，需要较强的风险承受能力" : drawdown <= -0.1 ? "回撤在可控范围" : "回撤很小";
-    first += `最大回撤 ${pct(drawdown)}，${severity}`;
-    if (calmar != null && annual != null) first += `；卡玛比率 ${num(calmar)} ${calmar >= 0.5 ? "说明单位回撤换来的收益尚可" : "说明单位回撤换来的收益偏低"}`;
-    first += "。";
-  }
-  paragraphs.push(first);
-
-  let second = "";
-  if (turnover != null) {
-    second += turnover > 0.05 ? `日均换手 ${pct(turnover)}，交易非常频繁` : turnover > 0.03 ? `日均换手 ${pct(turnover)}，偏高` : turnover > 0.01 ? `日均换手 ${pct(turnover)}，处于中等水平` : `日均换手 ${pct(turnover)}，较低`;
-    second += "。";
-  }
-  if (annualCost != null && annual != null && annual > 0) {
-    const ratio = annualCost / annual;
-    second += `年化成本约 ${pct(annualCost)}，相当于年化收益的 ${(ratio * 100).toFixed(0)}%，${ratio > 0.3 ? "成本侵蚀明显，实盘净收益会进一步打折" : "成本影响可控"}。`;
-  } else if (totalCost != null) {
-    second += `累计成本 ${pct(totalCost)}。`;
-  }
-  if (winRate != null) {
-    second += winRate < 0.45 ? `胜率只有 ${pct(winRate)}，收益依赖少数几次大赢家，稳定性偏弱。` : winRate > 0.55 ? `胜率 ${pct(winRate)}，盈利的持续性较好。` : `胜率 ${pct(winRate)}，处于正常区间。`;
-  }
-  if (trades != null && holding != null) {
-    second += `${trades.toFixed(0)} 次交易、平均持仓 ${holding.toFixed(0)} 只，属于${turnover != null && turnover > 0.03 ? "较高" : "中等"}频率的 TopK 组合。`;
-  }
-  if (category === "量价关系" || category === "成交活跃度") second += "作为量价类因子，换手和成本是主要约束，需要确认策略容量。";
-  else if (category === "趋势与动量") second += "趋势类因子在震荡市容易失效，需要关注市场状态切换。";
-  else if (category === "横截面") second += "横截面类因子依赖股票间的相对排序，需要关注风格暴露。";
-  paragraphs.push(second);
-
-  if (verdict.verdict === "usable") {
-    paragraphs.push("综合收益、风险与成本，该因子达到可用门槛，具备进入组合候选的基础；入组前仍需做相关性和样本外复核。");
-  } else if (verdict.verdict === "watch") {
-    paragraphs.push(`综合看，该因子尚未达到可用门槛（${verdict.reasons.join("；")}），更适合继续观察而不是直接入组。`);
-  } else {
-    paragraphs.push(`综合看，该因子不建议用于组合（${verdict.reasons.join("；")}）。`);
-  }
-  return [METRIC_THRESHOLDS, paragraphs.slice(0, -1).filter(Boolean).join(""), paragraphs[paragraphs.length - 1]];
 }
 
 function batchNarrative(analysis: BacktestAnalysis): string[] {
@@ -549,70 +483,5 @@ export function BacktestBatchPanel({
         />
       )}
     </Space>
-  );
-}
-
-export function SingleResultAnalysisCard({ detail, algorithm }: { detail: ResultDetail; algorithm: string }) {
-  const [loading, setLoading] = useState(true);
-  const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    setLoading(true);
-    const timer = window.setTimeout(() => setLoading(false), 2500);
-    return () => window.clearTimeout(timer);
-  }, [detail.run_key, tick]);
-
-  const expression = detail.canonical_expression ?? "";
-  const category = detail.category ?? "未记录";
-  const verdict = judgeBacktestRow({
-    factor_id: detail.source_factor_id ?? detail.run_name,
-    expression,
-    category,
-    backtest_annual_return: detail.summary.annual_return,
-    backtest_sharpe: detail.summary.sharpe,
-    backtest_max_drawdown: detail.summary.max_drawdown,
-    backtest_average_turnover: detail.summary.average_turnover,
-  });
-  const config = (detail.config.backtest as Record<string, unknown> | undefined) ?? detail.config;
-  const start = String(config.start_date ?? "—");
-  const end = String(config.end_date ?? "—");
-  const topK = config.top_k;
-  const suggestion = verdict.verdict === "usable"
-    ? "入组前先做相关性去重、换股票池和样本外复核。"
-    : verdict.verdict === "watch" ? "可延长样本或换股票池复核。"
-      : "建议调整表达式或重新生成。";
-
-  const header = (
-    <Space><Text strong>分析总结</Text></Space>
-  );
-  const rerun = <Button size="small" icon={<ReloadOutlined />} onClick={() => setTick((value) => value + 1)}>重新分析</Button>;
-
-  return (
-    <Card size="small" title={header} extra={rerun}>
-      {loading ? <Skeleton active paragraph={{ rows: 4 }} /> : (
-        <Space direction="vertical" size={12} className="full-width">
-          <Descriptions size="small" column={3} bordered items={[
-            { key: "pool", label: "股票池", children: detail.pool_id ?? "—" },
-            { key: "algorithm", label: "生成算法", children: algorithm },
-            { key: "period", label: "回测区间", children: `${start} ~ ${end}` },
-            { key: "topk", label: "TopK", children: topK != null ? String(topK) : "—" },
-            { key: "category", label: "因子类别", children: <Tag>{category}</Tag> },
-            { key: "preference", label: "选股偏好", children: detail.preference ?? "未记录" },
-            ...(detail.source_run_id ? [{ key: "source", label: "来源批次", children: detail.source_run_id }] : []),
-            { key: "expression", label: "表达式", children: <Text code>{expression || "—"}</Text> },
-          ]} />
-          <ExpertNarrative paragraphs={singleNarrative(detail, verdict)} suggestion={suggestion}
-            verdict={verdict.verdict} />
-          <div>
-            <Text strong>分析说明</Text>
-            <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-              <li><Text type="secondary">{algorithm === "未记录" ? "当前结果未提供生成算法信息；生成参数请结合对应的因子运行记录核对。" : `生成算法：${algorithm}。`}</Text></li>
-              <li><Text type="secondary">总结依据当前回测指标和预设规则生成，用于辅助比较与筛选。</Text></li>
-              <li><Text type="secondary">本总结仅评价当前回测区间与参数下的表现，不代表滚动样本外或参数敏感性检验结论。</Text></li>
-            </ul>
-          </div>
-        </Space>
-      )}
-    </Card>
   );
 }

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List
 import math
 
@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from custom_bt.metrics import annual_metrics, performance_summary
+from custom_bt.selection_report import rank_group_returns
 from custom_bt.portfolio_selection import (
     select_ranked_codes,
     selection_capacity,
@@ -46,6 +47,7 @@ class BacktestResult:
     trades: pd.DataFrame
     summary: Dict[str, float]
     annual: pd.DataFrame
+    rebalances: dict = field(default_factory=dict)
 
 
 def _cost(amount: float, rate: float, min_cost: float) -> float:
@@ -111,7 +113,8 @@ def execution_price_limits(row: pd.Series) -> tuple[float, float]:
     return (lower, upper) if lower <= upper else (-math.inf, math.inf)
 
 
-def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: BacktestConfig) -> BacktestResult:
+def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: BacktestConfig, *,
+                 capture_selection: bool = True) -> BacktestResult:
     if config.rebalance_freq not in {"1D", "1W", "2W", "1M"} or config.price != "next_open":
         raise ValueError("Supported rebalance_freq: 1D/1W/2W/1M; price must be next_open")
     for name in ("commission", "transfer_fee", "stamp_duty", "buy_cost", "sell_cost", "slippage", "min_cost"):
@@ -158,6 +161,7 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
     missing_limit_buys = 0
     missing_limit_sells = 0
     estimated_limits = 0
+    observations = {}
 
     for i, date in enumerate(dates):
         date = pd.Timestamp(date)
@@ -168,6 +172,9 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
         trade_count = 0
 
         if date in rebalance_dates and signal_date is not None and signal_date in alpha_by_date:
+            capture = capture_selection and not equal_weight
+            trade_start = len(trade_rows)
+            issues = {}
             next_panel = today
             ranked = alpha_by_date[signal_date]
             candidates = []
@@ -199,9 +206,13 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 )
             for code in ordered:
                 if code not in next_panel.index:
+                    if capture:
+                        issues[code] = "missing_quote"
                     continue
                 row = next_panel.loc[code]
                 if not _tradable(row):
+                    if capture:
+                        issues[code] = "suspended" if row.get("Ifsuspend") == 1 else "invalid_open"
                     continue
                 _, upper = execution_price_limits(row)
                 status = str(row.get("price_limit_status", ""))
@@ -209,6 +220,8 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                     missing_limit_buys += int(not math.isfinite(upper))
                     estimated_limits += int(status == "estimated")
                 if config.exclude_limit_up_buy and float(row["open"]) >= upper and code not in holdings:
+                    if capture:
+                        issues[code] = "limit_up"
                     continue
                 candidates.append(code)
                 if len(candidates) >= capacity:
@@ -228,9 +241,13 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
 
             for code, shares in list(holdings.items()):
                 if code not in next_panel.index:
+                    if capture and code not in target_value:
+                        issues[code] = "sell_missing_quote"
                     continue
                 row = next_panel.loc[code]
                 if not _tradable(row):
+                    if capture and code not in target_value:
+                        issues[code] = "sell_suspended" if row.get("Ifsuspend") == 1 else "sell_invalid_open"
                     continue
                 open_price = float(row["open"])
                 target_shares = target_value.get(code, 0.0) / open_price
@@ -243,6 +260,8 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                     missing_limit_sells += int(not math.isfinite(lower))
                     estimated_limits += int(status == "estimated")
                 if config.exclude_limit_down_sell and open_price <= lower:
+                    if capture:
+                        issues[code] = "limit_down"
                     continue
                 price = min(upper, max(lower, open_price * (1.0 - config.slippage)))
                 amount = shares * price
@@ -262,6 +281,8 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 open_price = float(row["open"])
                 lower, upper = execution_price_limits(row)
                 if config.exclude_limit_up_buy and open_price >= upper:
+                    if capture:
+                        issues.setdefault(code, "limit_up")
                     continue
                 price = min(upper, max(lower, open_price * (1.0 + config.slippage)))
                 current_shares = holdings.get(code, 0.0)
@@ -271,6 +292,8 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                     continue
                 amount = min(diff_value, _buy_budget(cash, config))
                 if amount <= 0:
+                    if capture:
+                        issues.setdefault(code, "insufficient_cash")
                     continue
                 fees = _trade_fees(amount, "buy", config)
                 if amount + fees["cost"] > cash:
@@ -279,6 +302,8 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 shares = amount / price
                 fee = fees["cost"]
                 if shares <= 0 or amount + fee > cash:
+                    if capture:
+                        issues.setdefault(code, "insufficient_cash")
                     continue
                 last_prices.setdefault(code, float(row["open"]))
                 holdings[code] = current_shares + shares
@@ -287,6 +312,21 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 trade_amount += amount
                 trade_count += 1
                 trade_rows.append({"date": date, "code": code, "side": "buy", "price": price, "shares": shares, "amount": amount, "cost": fee, "reason": "rebalance", **fees})
+            if capture:
+                scores_on_signal = ranked.replace([np.inf, -np.inf], np.nan).dropna().sort_values(ascending=False, kind="stable")
+                ranks = {code: rank for rank, code in enumerate(scores_on_signal.index, 1)}
+                fills = {}
+                for trade in trade_rows[trade_start:]:
+                    fills.setdefault(trade["code"], []).append({key: trade[key] for key in ("side", "price", "shares", "amount", "cost")})
+                selected = set(candidates)
+                stocks = [
+                    {"code": code, "rank": ranks.get(code), "score": float(scores_on_signal[code]) if code in ranks else None,
+                     "selected": code in selected, "fills": fills.get(code, []),
+                     "reason": issues.get(code) or ("no_adjustment" if code in selected and code not in fills else None)}
+                    for code in sorted(selected | issues.keys() | fills.keys(), key=lambda code: (ranks.get(code, math.inf), code))
+                ]
+                observations[date] = {"signal": signal_date, "stocks": stocks,
+                                      "buy_count": sum(any(fill["side"] == "buy" for fill in items) for items in fills.values())}
 
         for code, row in today.iterrows():
             if pd.notna(row["close"]):
@@ -319,7 +359,17 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                    missing_limit_sell_checks=missing_limit_sells,
                    estimated_limit_checks=estimated_limits)
     annual = annual_metrics(daily_report)
-    return BacktestResult(daily_report=daily_report, positions=positions, trades=trades, summary=summary, annual=annual)
+    executions = list(observations)
+    date_index = {pd.Timestamp(day): i for i, day in enumerate(dates)}
+    rebalances = {}
+    for execution, following in zip(executions, executions[1:] + [None]):
+        observation = observations[execution]
+        end = dates[-1] if following is None else dates[date_index[following] - 1]
+        observation["groups"] = rank_group_returns(alpha_by_date[observation.pop("signal")],
+                                                    by_date[execution], by_date[pd.Timestamp(end)])
+        rebalances[execution.date().isoformat()] = observation
+    return BacktestResult(daily_report=daily_report, positions=positions, trades=trades, summary=summary,
+                          annual=annual, rebalances=rebalances)
 
 
 def equal_weight_benchmark(panel: pd.DataFrame, config: BacktestConfig) -> pd.Series:
@@ -339,7 +389,7 @@ def random_topk_returns(panel: pd.DataFrame, config: BacktestConfig) -> pd.Serie
     returns = []
     for seed in range(10):
         scores["alpha"] = np.random.default_rng(seed).random(len(scores))
-        result = run_backtest(panel, scores, config)
+        result = run_backtest(panel, scores, config, capture_selection=False)
         returns.append(result.summary["total_return"])
     return pd.Series(returns, dtype=float)
 

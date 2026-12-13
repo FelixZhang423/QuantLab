@@ -1,2 +1,2 @@
 export { ResultPage } from "./ResultViews";
-export { BacktestBatchPanel, SingleResultAnalysisCard } from "./backtestAnalysis";
+export { BacktestBatchPanel } from "./backtestAnalysis";

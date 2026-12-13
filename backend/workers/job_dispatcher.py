@@ -27,6 +27,7 @@ SUPPORTED_OPERATIONS = {
     "generate_factors",
     "confirm_factors",
     "interpret_factors",
+    "interpret_backtest",
     "admit_factors",
     "backtest_factors",
     "compose_factors",
@@ -181,6 +182,10 @@ def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | N
         if payload.get("mode", "submit") != "submit":
             raise ValueError("此任务类型已停用")
         return run(payload["pool_id"], payload["selection"], progress=report)
+    if operation == "interpret_backtest":
+        from custom_bt.backtest_interpretation import generate_interpretation
+
+        return generate_interpretation(payload["run_key"], job_dir)
     if operation == "interpret_factors":
         from config.settings import FACTOR_RUNS_ROOT, VAR_ROOT
         from custom_bt.factor_interpretation import backfill_interpretations

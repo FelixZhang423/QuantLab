@@ -3,7 +3,7 @@ import { ExecutionLimitNotice } from "./ExecutionLimitNotice";
 import { useEffect, useState } from "react";
 import {
   Alert, Button, Card, Col, Descriptions, Divider, Empty, Flex, Input, Result, Row, Segmented, Select,
-  Skeleton, Space, Statistic, Table, Tag, Tooltip, Typography, message,
+  Skeleton, Space, Statistic, Table, Tag, Typography, message,
 } from "antd";
 import type { TableColumnsType } from "antd";
 import { CloudDownloadOutlined, ExperimentOutlined, ReloadOutlined } from "@ant-design/icons";
@@ -12,17 +12,18 @@ import {
   type FactorBacktestBatch, type ResultDetail, type ResultSummary,
 } from "../../api/client";
 import { EquityChart, YearlyChart } from "../../components/Charts";
-import { BacktestBatchPanel, SingleResultAnalysisCard } from "./backtestAnalysis";
+import { BacktestBatchPanel } from "./backtestAnalysis";
+import { FactorSelectionAnalysis, RebalanceDetails } from "./SelectionReport";
 import type { Page } from "../../app/navigation";
-import type { YearlyDatum } from "./api";
+import type { EquityPoint, YearlyDatum } from "./api";
 
 const { Text, Title } = Typography;
 
 const yearlyValue = (value: number | null | undefined, suffix = "") =>
   value == null ? "—" : `${value.toFixed(2)}${suffix}`;
 
-const yearlyColumns: TableColumnsType<YearlyDatum> = [
-  { title: "年份", dataIndex: "year" },
+const yearlyColumns: TableColumnsType<YearlyDatum & { partial: boolean }> = [
+  { title: "年份", dataIndex: "year", render: (year, row) => <Space>{year}{row.partial && <Tag>部分年度</Tag>}</Space> },
   {
     title: "区间累计收益率（%）", dataIndex: "returns", align: "right", sorter: (a, b) => a.returns - b.returns,
     render: (v) => v == null ? "—" : <Text type={v >= 0 ? "danger" : "success"}>{v.toFixed(2)}%</Text>,
@@ -40,6 +41,55 @@ function RealMetric({ title, value, suffix = "%", tone }: { title: string; value
       <Statistic title={title} value={value ?? "—"} suffix={value == null ? undefined : suffix} precision={2} />
     </Card>
   );
+}
+
+function EquityNotes({ equity, totalReturn, benchmarkReturn, excess }: {
+  equity: EquityPoint[]; totalReturn: number | null; benchmarkReturn: number | null; excess: number | null;
+}) {
+  const amount = (netValue: number) => `${(netValue * 100).toFixed(2)} 元`;
+  const deepest = equity.reduce<EquityPoint | undefined>((worst, point) =>
+    Number.isFinite(point.drawdown) && (!worst || point.drawdown < worst.drawdown) ? point : worst, undefined);
+  const peak = deepest ? equity.slice(0, equity.indexOf(deepest) + 1)
+    .reduce<EquityPoint | undefined>((highest, point) =>
+      Number.isFinite(point.equity) && (!highest || point.equity > highest.equity) ? point : highest, undefined) : undefined;
+  const gaps = equity.flatMap(point => {
+    const gap = point.excess_return_pp ?? (point.benchmark_equity == null ? null : (point.equity - point.benchmark_equity) * 100);
+    return gap != null && Number.isFinite(gap) ? [gap] : [];
+  });
+  const ahead = gaps.filter(gap => gap > 1e-10).length;
+  const endpoint = excess == null ? "本次缺少期末基准数据。"
+    : Math.abs(excess * 100) < 0.005 ? "两者的累计收益按两位小数显示相同。"
+      : `因子选股累计收益${excess > 0 ? "高出" : "低于"}基准 ${Math.abs(excess * 100).toFixed(2)} 个百分点。`;
+
+  return <Card title="净值走势分析" className="data-card">
+    {equity.length ? <Space direction="vertical" size={14} className="full-width">
+      <div><Text strong>先看懂图</Text><div><Text>
+        左轴的净值从 1 起算，相当于投入 100 元。净值到 1.08，就是 100 元变成了 108 元。
+        蓝线是用因子挑股票的结果。有基准数据时，绿线表示把资金均衡分配给同池股票的结果。
+        蓝线在绿线上方，表示从回测开始到那天，因子选股累计赚得更多。紫色虚线高于 1 也表示领先基准。
+        红色回撤线读右轴，表示比之前的最高点跌了多少。
+      </Text></div></div>
+      <div><Text strong>这次 100 元变成了多少</Text><div><Text>
+        {totalReturn != null && `到回测结束，因子选股的 100 元变成了 ${amount(1 + totalReturn)}。`}
+        {benchmarkReturn != null && `同池基准的 100 元变成了 ${amount(1 + benchmarkReturn)}。`}
+        {endpoint}
+      </Text></div></div>
+      <div><Text strong>多少天领先基准</Text><div><Text>
+        {gaps.length ? `在 ${gaps.length} 个可比交易日中，有 ${ahead} 天收盘时，从回测开始累计赚得比同池基准多。` : "缺少可用于逐日对照的基准净值。"}
+      </Text></div></div>
+      <div><Text strong>过程中最多跌了多少</Text><div><Text>
+        {deepest && deepest.drawdown < 0
+          ? `${peak ? `以最初的 100 元为例，曾升到 ${amount(peak.equity)}，后来回落到 ${amount(deepest.equity)}。` : ""}这次最大回撤是从此前高点跌了 ${yearlyValue(Math.abs(deepest.drawdown), "%")}，低点出现在 ${deepest.date.slice(0, 10)}。`
+          : deepest ? "区间内未出现从净值高点回落的收盘记录。" : "暂无可用回撤数据。"}
+      </Text></div></div>
+    </Space> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无净值数据" />}
+  </Card>;
+}
+
+function coversCalendarYear(year: string, first: string, last: string, requestedStart: string, requestedEnd: string) {
+  // Net value has trading dates only. Allow the usual holidays at the calendar boundaries.
+  return requestedStart <= `${year}-01-01` && requestedEnd >= `${year}-12-31`
+    && first <= `${year}-01-07` && last >= `${year}-12-25`;
 }
 
 function resultTypeLabel(type: string | null | undefined): string {
@@ -133,21 +183,28 @@ function RealResultView({
   const factorExpression = factor && typeof factor === "object" ? (factor as Record<string, unknown>).expression : null;
   const expression = detail.canonical_expression ?? (typeof factorExpression === "string" ? factorExpression : null);
   const poolText = detail.pool_id ?? "—";
-  const rangeText = backtest.start_date && backtest.end_date ? `${String(backtest.start_date)} 至 ${String(backtest.end_date)}` : "—";
+  const last = detail.equity.at(-1);
+  const requestedStart = typeof backtest.start_date === "string" ? backtest.start_date.slice(0, 10) : "";
+  const requestedEnd = typeof backtest.end_date === "string" ? backtest.end_date.slice(0, 10) : "";
+  const firstDate = detail.equity[0]?.date.slice(0, 10) ?? requestedStart;
+  const lastDate = last?.date.slice(0, 10) ?? requestedEnd;
+  const yearly = detail.yearly.map(row => ({
+    ...row, partial: Boolean(firstDate && lastDate && !coversCalendarYear(row.year, firstDate, lastDate, requestedStart || firstDate, requestedEnd || lastDate)),
+  }));
+  const crossesYears = firstDate.slice(0, 4) !== lastDate.slice(0, 4);
+  const showYearly = yearly.length > 0 && (crossesYears || yearly.length > 1 || !yearly[0].partial);
+  const rangeText = last ? `${detail.equity[0].date.slice(0, 10)} 至 ${last.date.slice(0, 10)}`
+    : backtest.start_date && backtest.end_date ? `${String(backtest.start_date)} 至 ${String(backtest.end_date)}` : "—";
   const topkText = backtest.top_k != null ? `TopK ${String(backtest.top_k)}` : "—";
   const capitalText = formatMoney(backtest.initial_cash);
   const sourceText = dataSourceLabel(detail.data_source);
   const isFactor = detail.result_type === "factor";
   const { metrics } = detail;
-  const fromLibrary = detail.library_factor_id != null;
   const sourceRunId = detail.source_run_id ?? detail.factor_run_id;
-  const legacyRunId = fromLibrary ? null : detail.factor_run_id;
-  const runApi = useApiData(
-    () => legacyRunId ? api.factorRun(legacyRunId) : Promise.resolve(null),
-    [legacyRunId],
-  );
-  const runAlgorithm = runApi.data?.manifest?.algorithm;
-  const algorithm = fromLibrary ? "正式因子库" : typeof runAlgorithm === "string" ? runAlgorithm : "未记录";
+  const totalReturn = detail.summary.total_return ?? (last ? last.equity - 1 : null);
+  const benchmarkReturn = last?.benchmark_equity != null ? last.benchmark_equity - 1 : null;
+  const cumulativeExcess = last?.excess_return_pp != null ? last.excess_return_pp / 100
+    : totalReturn != null && benchmarkReturn != null ? totalReturn - benchmarkReturn : null;
   return (
     <Space direction="vertical" size={16} className="page-stack">
       <Card className="result-hero">
@@ -171,9 +228,15 @@ function RealResultView({
           </Space>
         </Flex>
         <Divider />
+        <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
+          <Col span={8}><RealMetric title="因子选股累计收益" value={totalReturn == null ? null : totalReturn * 100} tone="blue" /></Col>
+          <Col span={8}><RealMetric title="同池等权基准累计收益" value={benchmarkReturn == null ? null : benchmarkReturn * 100} tone="cyan" /></Col>
+          <Col span={8}><RealMetric title="累计收益差" value={cumulativeExcess == null ? null : cumulativeExcess * 100} suffix=" 个百分点" tone={cumulativeExcess != null && cumulativeExcess < 0 ? "red" : "green"} /></Col>
+        </Row>
         <Descriptions size="small" column={4} items={[
           { key: "pool", label: "股票池", children: poolText },
           { key: "range", label: "回测区间", children: rangeText },
+          { key: "rebalances", label: "实际调仓次数", children: detail.actual_rebalances == null ? "—" : `${detail.actual_rebalances} 次（有成交）` },
           { key: "topk", label: "持仓", children: topkText },
           { key: "capital", label: "初始资金", children: capitalText },
           { key: "commission", label: "佣金（双向）", children: formatPercentValue(backtest.commission) },
@@ -184,24 +247,28 @@ function RealResultView({
         ]} />
       </Card>
       <ExecutionLimitNotice summary={detail.summary} />
-      <div className="result-metrics-row">
-        <RealMetric title="年化收益" value={metrics.annual} tone="green" />
-        <RealMetric title="夏普比率" value={metrics.sharpe} suffix="" tone="blue" />
-        <RealMetric title="最大回撤" value={metrics.drawdown} tone="red" />
-        <RealMetric title="换手率（双边）" value={metrics.turnover} tone="violet" />
-        <RealMetric title="胜率" value={metrics.winRate} tone="cyan" />
-        <RealMetric title="卡玛比率" value={detail.summary.calmar ?? null} suffix="" tone="blue" />
-        <RealMetric title="交易次数" value={detail.summary.number_of_trades ?? null} suffix="笔" tone="cyan" />
-      </div>
-      <Row gutter={16}>
-        <Col span={15}><Card title="策略净值与回撤" className="data-card"
-          extra={detail.equity.at(-1)?.excess_return_pp != null && <Tooltip title="策略累计收益减去同池等权累计收益，以百分点表示。"><Text tabIndex={0}>累计收益差 {detail.equity.at(-1)?.excess_return_pp?.toFixed(2)} 个百分点</Text></Tooltip>}>{detail.equity.length > 0 ? <EquityChart data={detail.equity} /> : <Empty description="无每日净值数据" />}
+      <Card title="补充指标" extra={<Text type="secondary">年化收益（折算） {yearlyValue(metrics.annual, "%")}</Text>}>
+        <div className="result-metrics-row">
+          <RealMetric title="夏普比率" value={metrics.sharpe} suffix="" tone="blue" />
+          <RealMetric title="最大回撤" value={metrics.drawdown} tone="red" />
+          <RealMetric title="换手率（双边）" value={metrics.turnover} tone="violet" />
+          <RealMetric title="胜率" value={metrics.winRate} tone="cyan" />
+          <RealMetric title="卡玛比率" value={detail.summary.calmar ?? null} suffix="" tone="blue" />
+          <RealMetric title="交易次数" value={detail.summary.number_of_trades ?? null} suffix="笔" tone="cyan" />
+        </div>
+      </Card>
+      <Row gutter={[16, 16]}>
+        <Col xs={24} lg={16}><Card title="因子选股净值与回撤" className="data-card">{detail.equity.length > 0 ? <EquityChart data={detail.equity} equityLabel="因子选股净值" /> : <Empty description="无每日净值数据" />}
           <RandomTopKComparison summary={detail.summary} />
         </Card></Col>
-        <Col span={9}><Card title="年度收益" extra={<Text type="secondary">红涨绿跌</Text>} className="data-card">{detail.yearly.length > 0 ? <YearlyChart data={detail.yearly} /> : <Empty description="无年度指标" />}</Card></Col>
+        <Col xs={24} lg={8}><EquityNotes equity={detail.equity} totalReturn={totalReturn} benchmarkReturn={benchmarkReturn} excess={cumulativeExcess} /></Col>
       </Row>
-      <Card title="年度指标" className="data-card"><Table rowKey="year" size="middle" pagination={false} scroll={{ x: 1050 }} columns={yearlyColumns} dataSource={detail.yearly} /></Card>
-      <SingleResultAnalysisCard detail={detail} algorithm={algorithm} />
+      <RebalanceDetails detail={detail} />
+      <FactorSelectionAnalysis detail={detail} cumulativeExcess={cumulativeExcess} />
+      {showYearly && <>
+        <Card title="分年收益" extra={<Text type="secondary">红涨绿跌</Text>}><YearlyChart data={yearly} /></Card>
+        <Card title="年度指标"><Table rowKey="year" size="middle" pagination={false} scroll={{ x: 1050 }} columns={yearlyColumns} dataSource={yearly} /></Card>
+      </>}
       <Row gutter={16}>
         <Col span={14}><ResearchNote runKey={detail.run_key} /></Col>
         <Col span={10}>

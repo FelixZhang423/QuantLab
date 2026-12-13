@@ -81,7 +81,7 @@ from adapters.operator_registry import get_operator  # noqa: E402
 
 from workers.job_dispatcher import create_platform_job  # noqa: E402
 
-from repositories.result_store import list_runs  # noqa: E402
+from repositories.result_store import list_runs, read_result_detail, read_saved_trades  # noqa: E402
 
 from common import (
     _read_json,
@@ -117,116 +117,6 @@ def _result_summary(run: Dict[str, Any]) -> Dict[str, Any]:
         "initial_cash": backtest.get("initial_cash"),
     }
 
-def _result_detail_payload(run_dir: Path, run_key: str) -> Dict[str, Any]:
-    manifest_path = run_dir / "manifest.json"
-    if not manifest_path.is_file():
-        raise make_error(status_code=404, detail=f"result not found: {run_key}")
-    try:
-        manifest = _read_json(manifest_path)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise make_error(status_code=500, detail=f"读取结果 manifest 失败：{exc}") from None
-    config = manifest.get("config") or {}
-    # 手动回测把参数放在 config.backtest 下；因子/旧版结果直接是扁平 config
-    nested = config.get("backtest") if isinstance(config, dict) else None
-    backtest = nested if isinstance(nested, dict) else config
-    if not isinstance(backtest, dict):
-        backtest = {}
-
-    summary: Dict[str, Any] = {}
-    summary_path = run_dir / "summary.json"
-    if summary_path.is_file():
-        try:
-            summary = _read_json(summary_path)
-        except (OSError, json.JSONDecodeError):
-            summary = {}
-
-    def _pct(key: str) -> Optional[float]:
-        value = summary.get(key)
-        return None if value is None else float(value) * 100.0
-
-    daily_path = run_dir / "daily_report.csv"
-    equity: List[Dict[str, Any]] = []
-    if daily_path.is_file():
-        daily = pd.read_csv(daily_path)
-        initial_cash = float(backtest.get("initial_cash") or 1.0)
-        for row in daily.to_dict("records"):
-            equity.append(
-                {
-                    "date": str(row.get("date", "")),
-                    "equity": round(float(row.get("account") or 0.0) / initial_cash, 4),
-                    "drawdown": round(float(row.get("drawdown") or 0.0) * 100.0, 2),
-                    **({
-                        "benchmark_equity": float(row["benchmark_account"]) / initial_cash,
-                        "relative_equity": float(row["account"]) / float(row["benchmark_account"]),
-                        "excess_return_pp": (float(row["account"]) - float(row["benchmark_account"])) / initial_cash * 100,
-                    } if pd.notna(row.get("benchmark_account")) and float(row["benchmark_account"]) > 0 else {}),
-                }
-            )
-
-    annual_path = run_dir / "annual_metrics.csv"
-    yearly: List[Dict[str, Any]] = []
-    if annual_path.is_file():
-        annual = pd.read_csv(annual_path)
-        for row in annual.to_dict("records"):
-            # 注意列名 "return" 是 Python 关键字，只能按字典键取值
-            yearly.append(
-                {
-                    "year": str(row.get("year", "")),
-                    "returns": round(float(row.get("return") or 0.0) * 100.0, 2),
-                    "sharpe": round(float(row.get("sharpe") or 0.0), 2),
-                    "drawdown": round(float(row.get("max_drawdown") or 0.0) * 100.0, 2),
-                    "turnover": round(float(row.get("turnover") or 0.0) * 100.0, 2),
-                    "cost": round(float(row.get("cost") or 0.0) * 100.0, 2),
-                    "winRate": round(float(row.get("win_rate") or 0.0) * 100.0, 2),
-                }
-            )
-
-    files = []
-    for item in manifest.get("files") or []:
-        file_path = run_dir / item
-        if file_path.is_file():
-            files.append(
-                {
-                    "name": item,
-                    "size": file_path.stat().st_size,
-                    "updated_at": datetime.fromtimestamp(file_path.stat().st_mtime).strftime(
-                        "%Y-%m-%d %H:%M"
-                    ),
-                }
-            )
-
-    return _sanitize(
-        {
-            "run_name": manifest.get("run_name", run_dir.name),
-            "run_key": manifest.get("run_key") or run_key,
-            "created_at": manifest.get("created_at"),
-            "result_type": manifest.get("result_type"),
-            "canonical_expression": manifest.get("canonical_expression"),
-            "components": manifest.get("components"),
-            **{key: manifest[key] for key in ("library_factor_id", "source_run_id", "source_factor_id",
-                "category", "preference", "effective_expression", "direction") if key in manifest},
-            "pool_id": manifest.get("pool_id"),
-            "factor_run_id": manifest.get("factor_run_id"),
-            "backtest_id": manifest.get("backtest_id"),
-            "data_source": manifest.get("data_source") or config.get("data_source"),
-            "snapshot_id": manifest.get("snapshot_id") or config.get("snapshot_id"),
-            "source_snapshot_ids": manifest.get("source_snapshot_ids"),
-            "config": config,
-            "summary": summary,
-            "metrics": {
-                "annual": _pct("annual_return"),
-                "sharpe": summary.get("sharpe"),
-                "drawdown": _pct("max_drawdown"),
-                "turnover": _pct("average_turnover"),
-                "cost": _pct("total_cost"),
-                "winRate": _pct("win_rate"),
-            },
-            "equity": equity,
-            "yearly": yearly,
-            "files": files,
-        }
-    )
-
 def _result_file(run_dir: Path, run_key: str, file_name: str) -> Path:
     manifest_path = run_dir / "manifest.json"
     if not manifest_path.is_file():
@@ -248,7 +138,30 @@ def get_results() -> Dict[str, Any]:
 
 def get_result_by_key(run_key: str ) -> Dict[str, Any]:
     run_dir = _safe_relative(common.RESULTS_ROOT, run_key)
-    return _result_detail_payload(run_dir, run_key)
+    return _sanitize(read_result_detail(run_dir, run_key))
+
+
+def get_rebalance_stocks(run_key: str, execution_date: date) -> Dict[str, Any]:
+    run_dir = _safe_relative(common.RESULTS_ROOT, run_key)
+    manifest = run_dir / "manifest.json"
+    if not manifest.is_file():
+        raise make_error(status_code=404, detail="回测结果不存在")
+    day = execution_date.isoformat()
+    index = run_dir / "selection_diagnostics.json"
+    path = run_dir / "rebalance_stocks.jsonl"
+    if index.name in (_read_json(manifest).get("files") or []) and index.is_file() and path.is_file():
+        period = _read_json(index).get(day)
+        if period is not None:
+            with path.open("rb") as details:
+                details.seek(period["offset"])
+                return _sanitize({"stocks": json.loads(details.readline()), "has_diagnostics": True})
+    trades = read_saved_trades(run_dir)
+    stocks = []
+    if {"date", "code", "side"} <= set(trades.columns):
+        columns = [key for key in ("side", "price", "shares", "amount", "cost") if key in trades]
+        for code, rows in trades[trades["date"].astype(str).str[:10].eq(day)].groupby("code"):
+            stocks.append({"code": code, "fills": rows[columns].to_dict("records")})
+    return _sanitize({"stocks": stocks, "has_diagnostics": False})
 
 def download_result_file_by_key(
     run_key: str ,
@@ -260,7 +173,7 @@ def download_result_file_by_key(
 def get_result(run_name: str) -> Dict[str, Any]:
     """兼容旧的扁平结果名（如 web_run）；嵌套因子结果请用 /api/results/detail?run_key=。"""
     run_dir = _safe_child(common.RESULTS_ROOT, run_name)
-    return _result_detail_payload(run_dir, run_name)
+    return _sanitize(read_result_detail(run_dir, run_name))
 
 def download_result_file(run_name: str, file_name: str) -> Path:
     run_dir = _safe_child(common.RESULTS_ROOT, run_name)

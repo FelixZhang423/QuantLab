@@ -1,4 +1,4 @@
-import { apiGet, withQuery } from "../../shared/api/base";
+import { apiGet, apiPost, withQuery, type JobStatus } from "../../shared/api/base";
 
 export type ResultMetrics = {
   annual: number | null;
@@ -33,6 +33,31 @@ export type ResultSummary = {
 
 export type ResultFile = { name: string; size: number; updated_at: string };
 
+export type BacktestInterpretation = {
+  model: string;
+  generated_at: string;
+  verdict: string;
+  market_unavailable: string | null;
+  market_analysis: string;
+  metric_analysis: string;
+  comparison_analysis: string;
+  stability_analysis?: string;
+  overall_assessment?: string;
+  live_assessment?: string;
+};
+
+export type RebalancePeriod = {
+  signal_date: string; execution_date: string; end_date: string; trade_count: number; buy_count: number | null;
+  factor_return: number | null; benchmark_return: number | null; excess_return: number | null;
+  last_period: boolean;
+  groups: { group: "high" | "middle" | "low"; ranked: number; count: number; return: number | null }[];
+};
+
+export type RebalanceStock = {
+  code: string; rank?: number | null; score?: number | null; selected?: boolean; reason?: string | null;
+  fills: { side: "buy" | "sell"; price?: number; shares?: number; amount?: number; cost?: number }[];
+};
+
 export type ResultDetail = {
   library_factor_id?: number;
   source_run_id?: string;
@@ -55,6 +80,8 @@ export type ResultDetail = {
   summary: Record<string, number | null>;
   metrics: ResultMetrics;
   equity: EquityPoint[];
+  actual_rebalances?: number | null;
+  rebalance_periods?: RebalancePeriod[];
   yearly: YearlyDatum[];
   files: ResultFile[];
 };
@@ -62,6 +89,12 @@ export type ResultDetail = {
 export const resultApi = {
   results: () => apiGet<{ total: number; results: ResultSummary[] }>("/api/results"),
   result: (runKey: string) => apiGet<ResultDetail>(withQuery("/api/results/detail", { run_key: runKey })),
+  rebalance: (runKey: string, executionDate: string) =>
+    apiGet<{ stocks: RebalanceStock[]; has_diagnostics: boolean }>(withQuery("/api/results/rebalance", { run_key: runKey, execution_date: executionDate })),
+  interpretation: (runKey: string) =>
+    apiGet<{ report: BacktestInterpretation | null; job: JobStatus | null }>(withQuery("/api/results/interpretation", { run_key: runKey })),
+  startInterpretation: (runKey: string) =>
+    apiPost<JobStatus>(withQuery("/api/results/interpretation", { run_key: runKey }), {}),
 };
 
 export function resultFileUrl(runKey: string, fileName: string): string {

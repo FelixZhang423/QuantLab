@@ -9,7 +9,7 @@ const equityMetricHelp: Record<string, string> = {
   "相对净值": "策略净值除以同池等权净值。高于 1 表示累计表现领先基线。",
 };
 
-export function EquityChart({ data, compact = false }: { data: EquityPoint[]; compact?: boolean }) {
+export function EquityChart({ data, compact = false, equityLabel = "策略净值" }: { data: EquityPoint[]; compact?: boolean; equityLabel?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!ref.current) return;
@@ -26,7 +26,7 @@ export function EquityChart({ data, compact = false }: { data: EquityPoint[]; co
         formatter: (params: Array<{ axisValue: string; marker: string; seriesName: string; value: number }>) =>
           `<b>${params[0].axisValue}</b><br/>${params.map((p) => `${p.marker}${p.seriesName}：${p.value}${p.seriesName === "回撤" ? "%" : ""}`).join("<br/>")}`,
       },
-      legend: { tooltip: { show: true, formatter: ({ name }: { name: string }) => equityMetricHelp[name] ?? "" }, data: ["策略净值", "回撤", ...(hasBenchmark ? ["同池等权净值", "相对净值"] : [])], top: 0, right: 8, textStyle: { color: "#64748b" } },
+      legend: { tooltip: { show: true, formatter: ({ name }: { name: string }) => equityMetricHelp[name === equityLabel ? "策略净值" : name] ?? "" }, data: [equityLabel, "回撤", ...(hasBenchmark ? ["同池等权净值", "相对净值"] : [])], top: 0, right: 8, textStyle: { color: "#64748b" } },
       grid: { left: 48, right: 54, top: 38, bottom: compact ? 28 : 48 },
       xAxis: { type: "category", boundaryGap: false, data: data.map((p) => p.date), axisLabel: { hideOverlap: true } },
       yAxis: [
@@ -37,7 +37,7 @@ export function EquityChart({ data, compact = false }: { data: EquityPoint[]; co
       dataZoom: compact ? [] : [{ type: "inside" }, { type: "slider", height: 16, bottom: 4 }],
       series: [
         {
-          name: "策略净值", type: "line", smooth: 0.28, showSymbol: false, lineStyle: { width: 2.4 },
+          name: equityLabel, type: "line", smooth: 0.28, showSymbol: false, lineStyle: { width: 2.4 },
           areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: "rgba(22,119,255,.22)" }, { offset: 1, color: "rgba(22,119,255,.02)" }]) },
           data: data.map((p) => p.equity),
         },
@@ -64,11 +64,11 @@ export function EquityChart({ data, compact = false }: { data: EquityPoint[]; co
     const observer = new ResizeObserver(() => chart.resize());
     observer.observe(ref.current);
     return () => { observer.disconnect(); chart.dispose(); };
-  }, [compact, data]);
+  }, [compact, data, equityLabel]);
   return <div className={compact ? "chart chart-compact" : "chart"} ref={ref} />;
 }
 
-export function YearlyChart({ data }: { data: YearlyDatum[] }) {
+export function YearlyChart({ data }: { data: (YearlyDatum & { partial?: boolean })[] }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!ref.current) return;
@@ -76,7 +76,7 @@ export function YearlyChart({ data }: { data: YearlyDatum[] }) {
     chart.setOption({
       tooltip: { trigger: "axis", valueFormatter: (value: number) => `${value}%` },
       grid: { left: 44, right: 16, top: 24, bottom: 30 },
-      xAxis: { type: "category", data: data.map((p) => p.year) },
+      xAxis: { type: "category", data: data.map((p) => p.partial ? `${p.year}（部分年度）` : p.year) },
       yAxis: { type: "value", axisLabel: { formatter: "{value}%" }, splitLine: { lineStyle: { color: "#eef1f5" } } },
       series: [{
         type: "bar", barMaxWidth: 34, data: data.map((p) => ({

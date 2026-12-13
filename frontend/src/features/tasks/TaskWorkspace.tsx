@@ -22,6 +22,7 @@ const operations: Record<string, string> = {
   confirm_factors: "有效性检验",
   admit_factors: "因子入库",
   interpret_factors: "大模型因子解读",
+  interpret_backtest: "大模型回测解读",
   backtest_factors: "批量回测",
   manual_backtest: "单因子回测",
   compose_factors: "组合选股",
@@ -98,6 +99,9 @@ export function TaskWorkspace({ navigate }: { navigate: PageNav }) {
     const key = job.result.run_key;
     if (key && job.operation === "manual_backtest") {
       return <Button type="link" onClick={() => navigate("result", undefined, key)}>查看回测结果</Button>;
+    }
+    if (key && job.operation === "interpret_backtest") {
+      return <Button type="link" onClick={() => navigate("result", undefined, key)}>查看回测解读</Button>;
     }
     if (job.operation === "admit_factors") {
       return <Button type="link" onClick={() => navigate("factor_library", undefined, `admission:${job.job_id}`)}>查看入库任务</Button>;
