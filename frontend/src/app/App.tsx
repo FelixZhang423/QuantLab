@@ -94,7 +94,7 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     fields: { title: "数据字段", subtitle: "可用于因子表达式的字段" },
     stock_risk: { title: "股票风险分层", subtitle: "按股票池评估历史回撤和风险分组" },
     stocks: { title: "股票预览", subtitle: "公司 ClickHouse 股票行情概览" },
-    operators: { title: "操作符", subtitle: "Brain 风格表达式算子" },
+    operators: { title: "因子算子库", subtitle: "Brain 风格表达式 · PPO 算子空间" },
     pools: { title: "股票池创建", subtitle: "创建与查看命名股票池" },
     factor_library: { title: "因子库", subtitle: "按股票池检索因子、选股偏好与解读" },
     factor_generation: { title: "因子生成", subtitle: "PPO 自动搜索可解释因子表达式" },
@@ -143,7 +143,10 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
           <Flex align="center" justify="space-between" className="full-height">
             <Flex align="center" gap={16}>
               <Button type="text" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} />
-              <div><Breadcrumb items={[{ title: titles[page].title }]} /><Flex align="baseline" gap={10}><Title level={4}>{titles[page].title}</Title><Text type="secondary">{titles[page].subtitle}</Text></Flex></div>
+              <div>
+                <Breadcrumb items={page === "operators" ? [{ title: "数据配置" }, { title: "操作符" }] : [{ title: titles[page].title }]} />
+                <Flex align="baseline" gap={10} wrap><Title level={4}>{titles[page].title}</Title><Text type="secondary">{titles[page].subtitle}</Text></Flex>
+              </div>
             </Flex>
             <Space size={18}>
               <Dropdown menu={{ items: profileItems }} placement="bottomRight"><Button type="text" className="profile-button"><Space><Avatar size="small" className="user-avatar">{user.display_name.slice(0, 1)}</Avatar><Text strong>{user.display_name}</Text><Tag color={role === "管理员" ? "gold" : "blue"}>{role}</Tag></Space></Button></Dropdown>

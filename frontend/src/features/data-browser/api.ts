@@ -1,4 +1,4 @@
-import { apiGet, withQuery } from "../../shared/api/base";
+import { apiGet, apiPost, withQuery } from "../../shared/api/base";
 
 export type MasterInfo = {
   snapshot_count?: number;
@@ -161,6 +161,30 @@ export type OperatorInfo = {
   aliases?: string[];
 };
 
+export type OperatorReference = OperatorInfo & {
+  signature: string;
+  manual_signature: string;
+  manual_parameters: { name: string; description: string }[];
+  parameters: { name: string; type: string; description: string }[];
+  output: string;
+  formula: string;
+  missing: string;
+  constraints: string[];
+  ppo_difference: string | null;
+  sample?: { code: string; inputs: Record<string, number>; value: number | boolean | null };
+};
+
+export type OperatorLibrary = { operators: OperatorReference[]; windows: number[]; constants: number[]; max_tokens: number };
+export type ExpressionNode = { label: string; children: ExpressionNode[] };
+export type ExpressionInspection = {
+  normalized: string; simplified: string; fields: string[]; ast: ExpressionNode; lookback: number;
+  redundancy: { operator: string; expression: string }[]; ppo_warnings: string[];
+};
+export type ExpressionCalculation = {
+  rows: { date: string; code: string; value: number | boolean | null }[];
+  row_count: number; valid_count: number; infinite_count: number; warmup_start: string;
+};
+
 export const dataApi = {
   master: () => apiGet<MasterInfo>("/api/data/master"),
   fields: () => apiGet<{
@@ -175,6 +199,10 @@ export const dataApi = {
       withQuery("/api/data/stocks", params),
     ),
   operators: () => apiGet<{ total: number; operators: OperatorInfo[] }>("/api/operators"),
+  operatorLibrary: () => apiGet<OperatorLibrary>("/api/operators/library"),
+  inspectExpression: (expression: string) => apiPost<ExpressionInspection>("/api/operators/inspect", { expression }),
+  calculateExpression: (params: { expression: string; pool_id: string; start_date: string; end_date: string }) =>
+    apiPost<ExpressionCalculation>("/api/operators/calculate", params),
   universeOptions: () => apiGet<UniverseOptions>("/api/universe/options"),
   universeStocks: (params: UniverseQuery = {}) =>
     apiGet<UniverseStocks>(withQuery("/api/universe/stocks", params)),

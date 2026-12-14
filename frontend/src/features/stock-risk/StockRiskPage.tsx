@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, App, Button, Card, Col, DatePicker, Drawer, Empty, Flex, Input, InputNumber, Row, Select, Space, Spin, Statistic, Table, Tag, Typography } from "antd";
+import { Alert, App, Button, Card, Col, DatePicker, Drawer, Empty, Flex, Input, InputNumber, Row, Select, Space, Spin, Table, Tag, Typography } from "antd";
 import type { TableColumnsType } from "antd";
-import { DownloadOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { DownloadOutlined, PlayCircleOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { api } from "../../api/client";
 import { useApiData } from "../../shared/api/base";
@@ -13,6 +13,14 @@ const defaultSettings: RiskSettings = {
   metrics: Object.fromEntries(metrics.map(([key, , days, weight]) => [key, { days, weight }])) as RiskSettings["metrics"],
   group_ratios: [1, 1, 1],
   update_sessions: 20,
+};
+const metricLabels: Record<RiskMetric, string> = {
+  long_max: "MDD", short_max: "MDD", average: "Mean DD", ulcer: "Ulcer Index", duration: "Duration",
+};
+const groupStyles = {
+  low: "border-teal-200 bg-teal-50 text-teal-800",
+  medium: "border-blue-200 bg-blue-50 text-blue-800",
+  high: "border-orange-200 bg-orange-50 text-orange-800",
 };
 const scoreText = (value?: number | null) => value == null ? "—" : value.toFixed(2);
 const pct = (value?: number | null) => value == null ? "—" : `${(value * 100).toFixed(2)}%`;
@@ -135,50 +143,72 @@ export function StockRiskPage() {
   ];
 
   return <Space direction="vertical" size={16} className="full-width">
-    <Card title="分层配置" extra={<Button type="primary" icon={<PlayCircleOutlined />} onClick={submit} loading={busy}
+    <Card size="small" styles={{ header: { minHeight: 48 }, body: { paddingBlock: 20 } }}
+      className="max-sm:[&_.ant-card-head-wrapper]:flex-wrap max-sm:[&_.ant-card-head-wrapper]:gap-2 max-sm:[&_.ant-card-head-wrapper]:py-2"
+      title={<Flex align="baseline" wrap gap="4px 18px">
+      <span>风险分层配置</span>
+      <Text type="secondary" className="text-xs font-normal">综合回撤评分 · 横截面百分位分组</Text>
+    </Flex>} extra={<Button size="small" type="primary" icon={<PlayCircleOutlined />} onClick={submit} loading={busy}
       disabled={!pool || badWeights || latest.loading}>执行分类</Button>}>
-      <Space direction="vertical" size={14} className="full-width">
-        <Flex wrap gap={16} align="end">
-          <label><Text type="secondary">股票池</Text><br />
-            <Select aria-label="股票池" value={pool} showSearch optionFilterProp="label" style={{ width: 260 }}
+      <Flex vertical gap={16}>
+        <div className="grid w-full max-w-[1300px] items-end gap-x-3 gap-y-2 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr_auto] xl:w-[98%] 2xl:w-[96%]">
+          <label className="grid min-w-0 gap-1"><Text type="secondary" className="text-xs">股票池</Text>
+            <Select aria-label="股票池" value={pool} showSearch optionFilterProp="label" className="w-full"
               loading={pools.loading} disabled={busy}
               options={(pools.data?.pools ?? []).map(item => ({ value: item.pool_id, label: item.name }))}
               onChange={value => { setPoolId(value); setManualResult(undefined); setSelected(undefined); setSearch(""); filterGroup(); }} />
           </label>
-          <label><Text type="secondary">评价日期</Text><br />
-            <DatePicker aria-label="评价日期" disabled={busy} value={date} allowClear={false} onChange={setDate}
+          <label className="grid min-w-0 gap-1"><Text type="secondary" className="text-xs">评价日期</Text>
+            <DatePicker className="w-full" aria-label="评价日期" disabled={busy} value={date} allowClear={false} onChange={setDate}
               disabledDate={value => value.isAfter(dayjs(), "day")} />
           </label>
-          <label><Text type="secondary">更新周期</Text><br />
-            <InputNumber aria-label="更新周期" min={1} max={252} precision={0} value={settings.update_sessions} addonAfter="交易日"
+          <label className="grid min-w-0 gap-1"><Text type="secondary" className="text-xs">更新周期</Text>
+            <InputNumber className="w-full" aria-label="更新周期" min={1} max={252} precision={0} value={settings.update_sessions} addonAfter="交易日"
               disabled={busy} onChange={value => setSettings(s => ({ ...s, update_sessions: value ?? s.update_sessions }))} />
           </label>
-        </Flex>
-        <Row gutter={[12, 12]}>
+          <div className="grid min-w-0 gap-1">
+            <Text type="secondary" className="text-xs">分类方式</Text>
+            <div className="flex min-h-8 items-center rounded border border-slate-200 px-2 text-xs text-slate-700">综合风险评分</div>
+          </div>
+          <Text type={badWeights ? "danger" : "secondary"} className="self-end pb-1 text-xs whitespace-nowrap">
+            权重合计 {Number(weights.toFixed(4))}%{badWeights ? "（需为 100%）" : " ✓"}
+          </Text>
+        </div>
+        <div className="grid w-full max-w-[1300px] grid-cols-[repeat(auto-fit,minmax(min(100%,160px),1fr))] gap-2 xl:w-[98%] 2xl:w-[96%]">
           {metrics.map(([key, name]) => (
-            <Col key={key} xs={12} lg={8} xl={4} flex="1 0 170px">
-              <Card size="small" title={name}>
-                <Space direction="vertical" className="full-width">
-                  {(["days", "weight"] as const).map(field => <InputNumber key={field}
-                    className="full-width" aria-label={`${name}${field === "days" ? "周期" : "权重"}`}
-                    min={field === "days" ? 2 : 0} max={field === "days" ? 756 : 100}
-                    precision={field === "days" ? 0 : 2} addonAfter={field === "days" ? "交易日" : "% 权重"}
-                    disabled={busy} value={settings.metrics[key][field]}
-                    onChange={value => value != null && setSettings(s => ({ ...s, metrics: { ...s.metrics, [key]: { ...s.metrics[key], [field]: value } } }))} />)}
-                </Space>
-              </Card>
-            </Col>
+            <div key={key} className="grid min-w-0 gap-3 rounded-md border border-slate-200 bg-slate-50 px-2 py-3">
+              <Flex justify="space-between" align="baseline" wrap gap={4}>
+                <Text strong className="text-xs">{name}</Text>
+                <span className="text-[10px] whitespace-nowrap text-slate-500">{metricLabels[key]}</span>
+              </Flex>
+              <div className="grid gap-2">
+                {(["days", "weight"] as const).map(field => (
+                  <label key={field} className="grid grid-cols-[2.5rem_minmax(0,1fr)] items-center gap-2">
+                    <span className="text-xs text-slate-600">{field === "days" ? "周期" : "权重"}</span>
+                    <InputNumber controls={false}
+                      className={`w-full min-w-0 ${field === "weight" ? "[&_input]:text-blue-700" : ""}`}
+                      aria-label={`${name}${field === "days" ? "周期" : "权重"}`}
+                      min={field === "days" ? 2 : 0} max={field === "days" ? 756 : 100}
+                      precision={field === "days" ? 0 : 2} addonAfter={field === "days" ? "日" : "%"}
+                      disabled={busy} value={settings.metrics[key][field]}
+                      onChange={value => value != null && setSettings(s => ({ ...s, metrics: { ...s.metrics, [key]: { ...s.metrics[key], [field]: value } } }))} />
+                  </label>
+                ))}
+              </div>
+              <div className="h-1 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">
+                <div className="h-full rounded-full bg-blue-500" style={{ width: `${settings.metrics[key].weight}%` }} />
+              </div>
+            </div>
           ))}
-        </Row>
-        <Flex vertical gap={6}>
-          <Text strong>各组目标占比</Text>
-          <Text type="secondary">按综合风险评分从低到高分组。各组的份数决定其占可评分股票的比例。</Text>
-          <Flex wrap align="center" gap={16}>
+        </div>
+        <Flex wrap align="center" gap={6}>
+            <Text className="mr-2 text-xs">目标分组比例</Text>
             {(["low", "medium", "high"] as const).map((name, i) => (
-              <Flex align="center" gap={8} key={name}>
-                <Text>{riskGroups[name].label}约 {pct(settings.group_ratios[i] / totalGroupShares)}</Text>
-                <InputNumber min={0.1} max={100} aria-label={`${riskGroups[name].label}份数`}
-                  style={{ width: 126 }} addonAfter="份" disabled={busy} value={settings.group_ratios[i]}
+              <Flex align="center" gap={8} key={name} className={`rounded border px-2 py-1 ${groupStyles[name]}`}>
+                <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                <span className="text-xs whitespace-nowrap">{riskGroups[name].label} {pct(settings.group_ratios[i] / totalGroupShares)}</span>
+                <InputNumber size="small" controls={false} min={0.1} max={100} aria-label={`${riskGroups[name].label}份数`}
+                  style={{ width: 66 }} addonAfter="份" disabled={busy} value={settings.group_ratios[i]}
                   onChange={value => {
                     if (value == null) return;
                     setSettings(s => {
@@ -189,39 +219,70 @@ export function StockRiskPage() {
                   }} />
               </Flex>
             ))}
-          </Flex>
         </Flex>
-        <Text type={badWeights ? "danger" : "secondary"}>指标权重合计 {Number(weights.toFixed(4))}%</Text>
-        <Text type="secondary">使用未复权收盘价，除权除息可能影响回撤。历史价格须覆盖最长指标窗口。完成首次分类后，后台按最近一次评价交易日起算更新周期。</Text>
-      </Space>
+        <div className="border-t border-slate-200 pt-3 text-xs leading-relaxed text-slate-600">
+          <div>系统按综合风险评分从低到高分组，各组份数决定其占可评分股票的比例。</div>
+          <div>使用未复权收盘价，除权除息可能影响回撤。历史价格须覆盖最长指标窗口。后台按最近一次评价交易日起算更新周期。</div>
+        </div>
+      </Flex>
     </Card>
     {(pools.error || latest.error) && <Alert showIcon type="error" message={pools.error || latest.error} />}
     {!result && !latest.loading && <Card><Empty description="选择股票池后执行分类" /></Card>}
     {result && <>
       <Flex align="center" justify="space-between" wrap gap={12}>
-        <Text strong>评价交易日 {result.evaluation_date} · 分类时间 {timestamp(result.classified_at)}</Text>
-        <Button icon={<ReloadOutlined />} loading={latest.loading} onClick={() => { setManualResult(undefined); latest.reload(); }}>查看最新分类</Button>
+        <Flex align="baseline" wrap gap="4px 18px">
+          <h2 className="m-0 text-base font-semibold">风险分层结果</h2>
+          <Text type="secondary" className="text-xs">数据截至 {result.evaluation_date} · 分类时间 {timestamp(result.classified_at)}</Text>
+        </Flex>
+        <Button size="small" icon={<ReloadOutlined />} loading={latest.loading} onClick={() => {
+          setManualResult(undefined); setSelected(undefined); latest.reload();
+        }}>查看最新分类</Button>
       </Flex>
-      <Row gutter={14}>
-        {result.groups.map(item => <Col key={item.group} span={8}>
-          <Card hoverable role="button" tabIndex={0} aria-pressed={group === item.group}
-            onClick={() => filterGroup(group === item.group ? undefined : item.group)}
-            onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); filterGroup(group === item.group ? undefined : item.group); } }}
-            style={{ borderTop: `3px solid ${riskGroups[item.group].color}`, background: group === item.group ? "#eff6ff" : undefined }}>
-            <Space direction="vertical" size={5} className="full-width">
-              <Flex align="center" justify="space-between"><Text strong>{riskGroups[item.group].label}</Text><Tag color={riskGroups[item.group].tag}>{item.profile}</Tag></Flex>
-              <Statistic value={item.count} suffix="只" />
-              <Text type="secondary">占比 {pct(item.share)} · 平均个股最大回撤 {pct(item.metrics?.long_max)}</Text>
-              <Text type="secondary">平均风险评分 {scoreText(item.mean_score)}</Text>
-            </Space>
-          </Card>
-        </Col>)}
+      <Row gutter={[14, 14]}>
+        {result.groups.map(item => {
+          const { label, color, tag } = riskGroups[item.group];
+          const active = group === item.group;
+          return <Col key={item.group} xs={24} md={8}>
+            <button type="button" aria-pressed={active} aria-controls="stock-risk-stocks"
+              className={`grid h-full w-full cursor-pointer gap-2 rounded-lg border border-slate-200 border-t-[3px] px-4 py-3 text-left transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-500 ${active ? "bg-blue-50 ring-1 ring-blue-300" : "bg-white"}`}
+              style={{ borderTopColor: color }}
+              onClick={() => {
+                filterGroup(active ? undefined : item.group);
+                if (!active) document.getElementById("stock-risk-stocks")?.scrollIntoView({ block: "start" });
+              }}>
+              <span className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800">{label}</span>
+                <Tag color={tag} style={{ marginInlineEnd: 0 }}>{item.profile}画像</Tag>
+              </span>
+              <span className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs text-slate-600">
+                <span><strong className="mr-1.5 text-2xl leading-none tabular-nums text-slate-800">{item.count}</strong>只股票</span>
+                <span>占比 {pct(item.share)}</span>
+              </span>
+              <span className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-2">
+                <span className="grid content-start gap-0.5">
+                  <span className="text-xs text-slate-600">平均个股最大回撤</span>
+                  <strong className="text-xl leading-tight tabular-nums" style={{ color }}>{pct(item.metrics?.long_max)}</strong>
+                </span>
+                <span className="grid content-start gap-0.5">
+                  <span className="text-xs text-slate-600">平均风险评分</span>
+                  <strong className="text-xl leading-tight tabular-nums text-slate-800">{scoreText(item.mean_score)}</strong>
+                  {item.mean_score != null && <span className="mt-0.5 h-1 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">
+                    <span className="block h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, item.mean_score))}%`, backgroundColor: color }} />
+                  </span>}
+                </span>
+              </span>
+              <span className="flex items-center justify-end gap-1.5 text-xs font-medium text-blue-700">
+                {active ? "取消分组筛选" : "查看分组股票"}<RightOutlined aria-hidden="true" />
+              </span>
+            </button>
+          </Col>;
+        })}
       </Row>
-      {result.groups.some(item => item.count > 0) ? <Row gutter={14}>
-        <Col span={12}><Card title="综合风险评分分布"><RiskHistogram result={result} /></Card></Col>
-        <Col span={12}><Card title="三组回撤指标对比"><GroupComparison result={result} /></Card></Col>
+      {result.groups.some(item => item.count > 0) ? <Row gutter={[14, 14]}>
+        <Col xs={24} lg={12}><Card title="综合风险评分分布"><RiskHistogram result={result} /></Card></Col>
+        <Col xs={24} lg={12}><Card title="三组回撤指标对比"><GroupComparison result={result} /></Card></Col>
       </Row> : <Alert type="warning" showIcon message="本次股票池没有历史数据完整的股票，无法分组。" />}
-      <Card title="股票明细" extra={<Button icon={<DownloadOutlined />} disabled={!filtered.length}
+      <Card id="stock-risk-stocks" title="股票明细" extra={<Button icon={<DownloadOutlined />} disabled={!filtered.length}
         onClick={() => exportRows(result, filtered)}>导出当前名单</Button>}>
         <Flex wrap gap={10} align="center" style={{ marginBottom: 12 }}>
           <Input.Search allowClear value={search} style={{ width: 240 }} placeholder="搜索股票代码或名称"

@@ -1,1 +1,2 @@
-export { DataOverviewPage, FieldsPage, OperatorsPage, StocksPage } from "./DataPages";
+export { DataOverviewPage, FieldsPage, StocksPage } from "./DataPages";
+export { OperatorsPage } from "./OperatorsPage";

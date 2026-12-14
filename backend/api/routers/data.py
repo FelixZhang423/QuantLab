@@ -5,8 +5,12 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query
 
+from pydantic import BaseModel, Field
+
+from errors import make_error
+from repositories import clickhouse
 from schemas import OperatorsResponse
-from services import data_service
+from services import data_service, operator_lab_service
 
 router = APIRouter()
 
@@ -41,6 +45,39 @@ def get_universe_codes(industries: List[str]=Query(default=[], description='è¡Œä
 @router.get('/api/operators', response_model=OperatorsResponse)
 def get_operators() -> Dict[str, Any]:
     return data_service.get_operators()
+
+
+class OperatorExpressionRequest(BaseModel):
+    expression: str = Field(min_length=1, max_length=2000)
+
+
+class OperatorCalculationRequest(OperatorExpressionRequest):
+    pool_id: str
+    start_date: str
+    end_date: str
+
+
+@router.get('/api/operators/library')
+def get_operator_library() -> Dict[str, Any]:
+    return operator_lab_service.catalog()
+
+
+@router.post('/api/operators/inspect')
+def inspect_operator_expression(request: OperatorExpressionRequest) -> Dict[str, Any]:
+    try:
+        return operator_lab_service.inspect_expression(request.expression)[0]
+    except ValueError as exc:
+        raise make_error(status_code=422, detail=str(exc)) from exc
+
+
+@router.post('/api/operators/calculate')
+def calculate_operator_expression(request: OperatorCalculationRequest) -> Dict[str, Any]:
+    try:
+        return operator_lab_service.calculate(request.expression, request.pool_id, request.start_date, request.end_date)
+    except clickhouse.LiveDBError as exc:
+        raise data_service._live_error(exc) from exc
+    except ValueError as exc:
+        raise make_error(status_code=422, detail=str(exc)) from exc
 
 @router.get("/api/data/stocks/{code}/history")
 def get_stock_history(code: str, days: int = Query(60, ge=1, le=250), end: Optional[str] = None) -> Dict[str, Any]:
