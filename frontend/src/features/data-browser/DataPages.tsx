@@ -1,27 +1,18 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Col, Descriptions, Flex, Input, Pagination, Progress, Row, Segmented, Select, Skeleton, Space, Statistic, Table, Tag, Tooltip, Typography,
+  Alert, Button, Card, Col, Descriptions, Flex, Input, Pagination, Progress, Row, Segmented, Select, Skeleton, Space, Statistic, Table, Tag, Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
 import { ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 const { Text } = Typography;
 import { fieldCategory } from "../../shared/domain/fieldCategories";
 import { useApiData } from "../../shared/api/base";
-import { dataApi as api, type FieldInfo, type StockInfo } from "./api";
+import { dataApi as api, type StockInfo } from "./api";
 import { LoadGate } from "../../components/LoadGate";
-import { FilterChips } from "../../components/FilterChips";
 import type { PageNav } from "../../app/navigation";
 
 export type { PageNav } from "../../app/navigation";
 
-const PERIOD_TYPE_LABELS: Record<string, string> = {
-  flow: "累计",
-  flow_q: "单季",
-  stock: "时点",
-  ratio: "比率",
-  daily: "日频",
-  derived: "派生",
-};
 const fmtInt = (value: number | null | undefined) => (value == null ? "—" : value.toLocaleString("zh-CN"));
 const fmtPrice = (value: number | null | undefined) => (value == null ? "—" : value.toFixed(2));
 
@@ -192,188 +183,6 @@ export function DataOverviewPage({ navigate }: { navigate: PageNav }) {
           </Col>
         ))}
       </Row>
-    </Space>
-  );
-}
-
-/* ============ 数据字段 ============ */
-
-export function FieldsPage() {
-  const [category, setCategory] = useState("all");
-  const [theme, setTheme] = useState("all");
-  const [periodType, setPeriodType] = useState("all");
-  const [unit, setUnit] = useState("all");
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const fieldsApi = useApiData(api.fields);
-  const fields = fieldsApi.data?.fields ?? [];
-  const categoryOrder = ["行情与技术", "估值", "财务原始", "财务衍生", "其他"];
-  const categories = categoryOrder.filter((item) => fields.some((field) => fieldCategory(field).label === item));
-  const categoryFields = category === "all"
-    ? fields
-    : fields.filter((field) => fieldCategory(field).label === category);
-  const themes = [...new Set(categoryFields.map((field) => field.theme).filter(Boolean))].sort() as string[];
-  const periodTypes = [...new Set(categoryFields.map((field) => field.period_type).filter(Boolean))].sort() as string[];
-  const units = [...new Set(categoryFields.map((field) => field.unit).filter(Boolean))].sort() as string[];
-
-  const filtered = fields
-    .filter((field) => {
-      if (category !== "all" && fieldCategory(field).label !== category) return false;
-      if (theme !== "all" && field.theme !== theme) return false;
-      if (periodType !== "all" && field.period_type !== periodType) return false;
-      if (unit !== "all" && field.unit !== unit) return false;
-      const haystack = `${field.name}${field.description}${field.panel_alias ?? ""}${field.source}${field.theme ?? ""}`.toLowerCase();
-      return haystack.includes(search.toLowerCase());
-    })
-    .sort((a, b) => {
-      const categoryDiff = categoryOrder.indexOf(fieldCategory(a).label) - categoryOrder.indexOf(fieldCategory(b).label);
-      if (categoryDiff !== 0) return categoryDiff;
-      return a.name.localeCompare(b.name);
-    });
-
-  const active = category !== "all" || theme !== "all" || periodType !== "all" || unit !== "all" || search !== "";
-  const reset = () => {
-    setCategory("all");
-    setTheme("all");
-    setPeriodType("all");
-    setUnit("all");
-    setSearch("");
-    setPage(1);
-  };
-  const resetCategory = (key: string) => {
-    setCategory(key);
-    setTheme("all");
-    setPeriodType("all");
-    setUnit("all");
-    setPage(1);
-  };
-
-  const columns: TableColumnsType<FieldInfo> = [
-    { title: "字段名", dataIndex: "name", width: 200, fixed: "left", sorter: (a, b) => a.name.localeCompare(b.name), render: (v) => <Text code>{v}</Text> },
-    {
-      title: "分类",
-      key: "category",
-      width: 110,
-      render: (_, record) => {
-        const item = fieldCategory(record);
-        return <Tag color={item.color}>{item.label}</Tag>;
-      },
-    },
-    {
-      title: "主题",
-      dataIndex: "theme",
-      width: 130,
-      render: (value) => (value ? <Tag color="purple">{value}</Tag> : <Text type="secondary">—</Text>),
-    },
-    {
-      title: "口径",
-      key: "period_type",
-      width: 90,
-      render: (_, record) => (
-        record.period_type
-          ? <Tag>{PERIOD_TYPE_LABELS[record.period_type] ?? record.period_type}</Tag>
-          : <Text type="secondary">—</Text>
-      ),
-    },
-    {
-      title: "单位",
-      dataIndex: "unit",
-      width: 80,
-      render: (value) => (value ? <Text>{value}</Text> : <Text type="secondary">—</Text>),
-    },
-    {
-      title: (
-        <Tooltip title="因子/回测面板里实际使用的列名；与来源列不同时会加前缀（ROE→fund_ROE、PB→val_PB、vol→volume）。“—”表示暂未接入面板。">
-          面板列
-        </Tooltip>
-      ),
-      dataIndex: "panel_alias",
-      width: 150,
-      render: (v) => (v ? <Text code>{v}</Text> : "—"),
-    },
-    {
-      title: "类型",
-      dataIndex: "dtype",
-      width: 160,
-      ellipsis: true,
-      sorter: (a, b) => String(a.dtype ?? "").localeCompare(String(b.dtype ?? "")),
-      render: (v) => (v ? <Tag>{v}</Tag> : <Text type="secondary">—</Text>),
-    },
-    { title: "说明", dataIndex: "description", ellipsis: true },
-    { title: "来源", dataIndex: "source", width: 220, ellipsis: true, render: (v) => <Text type="secondary">{v || "未知"}</Text> },
-  ];
-
-  return (
-    <Space direction="vertical" size={16} className="page-stack">
-      <Card className="filter-card">
-        <Flex vertical gap={10}>
-          <Flex gap={12} align="center" wrap>
-            <Text type="secondary" style={{ width: 48 }}>分类</Text>
-            <FilterChips
-              items={[{ key: "all", label: "全部", count: fields.length }, ...categories.map((item) => ({ key: item, label: item, count: fields.filter((field) => fieldCategory(field).label === item).length }))]}
-              value={category}
-              onChange={resetCategory}
-            />
-          </Flex>
-          <Flex gap={12} align="center" wrap>
-            <Text type="secondary" style={{ width: 48 }}>主题</Text>
-            <Select
-              size="small"
-              value={theme}
-              onChange={(value) => { setTheme(value); setPage(1); }}
-              style={{ width: 180 }}
-              options={[{ value: "all", label: "全部主题" }, ...themes.map((item) => ({ value: item, label: item }))]}
-            />
-            <Text type="secondary">口径</Text>
-            <Select
-              size="small"
-              value={periodType}
-              onChange={(value) => { setPeriodType(value); setPage(1); }}
-              style={{ width: 130 }}
-              options={[{ value: "all", label: "全部口径" }, ...periodTypes.map((item) => ({ value: item, label: PERIOD_TYPE_LABELS[item] ?? item }))]}
-            />
-            <Text type="secondary">单位</Text>
-            <Select
-              size="small"
-              value={unit}
-              onChange={(value) => { setUnit(value); setPage(1); }}
-              style={{ width: 120 }}
-              options={[{ value: "all", label: "全部单位" }, ...units.map((item) => ({ value: item, label: item }))]}
-            />
-          </Flex>
-          <Flex justify="space-between" gap={16} wrap align="center">
-            <Input.Search allowClear value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="搜索字段名 / 说明 / 面板列 / 来源" className="task-search" style={{ width: 380 }} />
-            <Flex gap={12} align="center" wrap>
-              <Text type="secondary">共 {fieldsApi.data?.total ?? 0} 个字段</Text>
-              {active ? <Button size="small" icon={<ReloadOutlined />} onClick={reset}>重置筛选</Button> : null}
-            </Flex>
-          </Flex>
-        </Flex>
-      </Card>
-      {fieldsApi.data?.offline && (
-        <Alert type="warning" showIcon message="数据库元数据暂不可用" description={fieldsApi.data?.metadata_error ?? "字段类型与库校验结果会显示为离线状态。"} />
-      )}
-      <LoadGate state={fieldsApi} hint={LIVE_HINT}>
-        <Card className="data-card">
-          <Table
-            rowKey="name" size="middle" columns={columns} dataSource={filtered}
-            pagination={{
-              current: page,
-              pageSize,
-              total: filtered.length,
-              showSizeChanger: true,
-              pageSizeOptions: [20, 50, 100],
-              showTotal: (total) => `共 ${total} 条`,
-              onChange: (nextPage, nextSize) => {
-                setPage(nextPage);
-                if (nextSize !== pageSize) setPageSize(nextSize);
-              },
-            }}
-            scroll={{ x: 1200 }}
-          />
-        </Card>
-      </LoadGate>
     </Space>
   );
 }

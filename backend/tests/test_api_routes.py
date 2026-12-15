@@ -161,8 +161,13 @@ def test_fields_endpoint_merges_catalog_and_metadata(monkeypatch):
     assert payload["offline"] is False
     assert by_name["vol"]["status"] == "usable"
     assert by_name["vol"]["panel_alias"] == "volume"
+    assert by_name["vol"]["source_column"] == "vol"
+    assert by_name["vol"]["expression_example"] == "rank(volume)"
     assert by_name["ma_signal"]["status"] == "unavailable"
+    assert by_name["ma_signal"]["expression_example"] is None
     assert by_name["ROE"]["status"] == "usable" and by_name["ROE"]["panel_alias"] == "fund_ROE"
+    assert by_name["ROE"]["expression_example"] == "rank(fund_ROE)"
+    assert "InfoPublDate" in by_name["ROE"]["financial_timing"]["announcement_date"]
     assert by_name["WROE"]["status"] == "pending"
     assert by_name["PB"]["status"] == "usable" and by_name["PB"]["dtype"] == "Decimal(18, 4)"
     assert payload["status_counts"] == {"usable": 3, "pending": 1, "unavailable": 1}
@@ -181,6 +186,24 @@ def test_fields_endpoint_offline_fallback(monkeypatch):
     assert payload["metadata_error"] == "ClickHouse 不可达"
     assert all(field["found_in_db"] is None and field["dtype"] is None for field in payload["fields"])
     assert payload["status_counts"]["usable"] == 3
+
+
+def test_field_definitions_document_quarterly_values_and_derivative_disclosure(monkeypatch):
+    def unexpected_metadata_query():
+        pytest.fail("目录模式不应查询数据库元数据")
+
+    monkeypatch.setattr(data_service, "_field_metadata", unexpected_metadata_query)
+    payload = data_service.get_fields(include_metadata=False)
+    assert payload["offline"] is False
+    fields = payload["fields"]
+    quarter = next(field for field in fields if field["period_type"] == "flow_q")
+    derivative = next(field for field in fields if field["source"] == company_source.DERIVATIVE_TABLE)
+
+    assert quarter["source_column"] == quarter["derived_from"]
+    assert "同年上一季度累计值" in quarter["formula"]
+    assert "公告日 ≤ 面板交易日" in quarter["financial_timing"]["effective_date"]
+    assert "最大的 InfoPublDate" in derivative["financial_timing"]["announcement_date"]
+    assert derivative["formula"] is None
 
 
 def test_field_catalog_file_has_expected_categories():

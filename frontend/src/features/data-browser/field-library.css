@@ -1,0 +1,55 @@
+.field-library-stats button {
+  min-height: 104px;
+  padding: 12px 14px;
+}
+
+.field-library-stats button[aria-pressed="true"] {
+  background: #edf5ff;
+  box-shadow: inset 0 0 0 1px #91baff;
+}
+
+.field-library-share {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 6px;
+  color: #52657e;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.field-library-track,
+.field-library-track > span {
+  display: block;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.field-library-track {
+  margin-top: 5px;
+  background: #e6edf7;
+}
+
+.field-library-track > span {
+  background: var(--operator-stat-color, #245cd3);
+}
+
+.field-library-detail {
+  margin-top: 18px;
+}
+
+.field-library-card .ant-table-tbody > tr.field-library-selected > td {
+  background: #eaf3ff;
+}
+
+.field-library-card .ant-table-tbody > tr.field-library-selected > td:first-child {
+  box-shadow: inset 3px 0 #3975e8;
+}
+
+.field-library-selected .field-library-name {
+  font-weight: 600;
+}
+
+@media (max-width: 680px) {
+  .field-library-detail { margin-top: 4px; }
+}

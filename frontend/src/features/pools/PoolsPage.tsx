@@ -382,6 +382,20 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
   const createDisabled = filtersDisabled || !!previewError || polling || selectedCodes.length === 0;
 
   const previewColumns: TableColumnsType<UniverseStock> = [
+    {
+      title: "选择", key: "select", width: 104, align: "center", fixed: "left",
+      render: (_, row) => (selectedSet.has(row.code)
+        ? (
+          <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeStock(row.code)}>
+            移出
+          </Button>
+        )
+        : (
+          <Button size="small" type="primary" ghost icon={<ShoppingCartOutlined />} onClick={() => addStock(row)}>
+            加入
+          </Button>
+        )),
+    },
     { title: "代码", dataIndex: "code", width: 84, render: (v) => <Text code>{v}</Text> },
     { title: "名称", dataIndex: "name", width: 100, render: (v: string | null) => v || "—" },
     { title: "行业", dataIndex: "industry", width: 100, render: (v: string | null) => v || <Text type="secondary">未分类</Text> },
@@ -396,20 +410,6 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
           {row.latest_ifsuspend === 1 && <Tag color="warning">最新停牌</Tag>}
         </Space>
       ),
-    },
-    {
-      title: "选择", key: "select", width: 104, align: "center", fixed: "right",
-      render: (_, row) => (selectedSet.has(row.code)
-        ? (
-          <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeStock(row.code)}>
-            移出
-          </Button>
-        )
-        : (
-          <Button size="small" type="primary" ghost icon={<ShoppingCartOutlined />} onClick={() => addStock(row)}>
-            加入
-          </Button>
-        )),
     },
   ];
 
@@ -448,8 +448,8 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
             : `任务状态：${job.status}`;
 
   return (
-    <Row gutter={16} className="backtest-layout">
-      <Col span={10}>
+    <Row gutter={[16, 16]} className="backtest-layout">
+      <Col xs={24} lg={10}>
         <Card title={<Space><PlusOutlined />创建股票池<Tag color="success">公司库实时筛选</Tag></Space>} className="form-card">
           {optionsApi.error && (
             <Alert
@@ -557,8 +557,32 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
             />
           )}
         </Card>
+        <Card
+          title={<Space><UnorderedListOutlined />建池预览<Tag color={selectedCodes.length ? "processing" : "default"}>{selectedCodes.length} 只</Tag></Space>}
+          extra={<Button size="small" danger disabled={selectedCodes.length === 0} onClick={clearSelection}>清空</Button>}
+          className="data-card mt-4"
+        >
+          {selectedCodes.length === 0 ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="还没有选择股票：在候选列表点「加入」，或用「全选 / 加入本页」批量加入"
+            />
+          ) : (
+            <Space direction="vertical" size={8} className="full-width">
+              <Table
+                rowKey="code" size="small" pagination={false}
+                dataSource={selectedCodes.map((code) => ({ code, stock: selectedStocks[code] }))}
+                columns={selectedColumns}
+                scroll={{ y: 240, x: 520 }}
+              />
+              <Text type="secondary">
+                建池以已选股票为准；最低上市天数、覆盖率与停牌规则仍会在后台校验，不满足的股票会被跳过。
+              </Text>
+            </Space>
+          )}
+        </Card>
       </Col>
-      <Col span={14}>
+      <Col xs={24} lg={14}>
         <Space direction="vertical" size={16} className="full-width">
           <Card
             title={<Space><FilterOutlined />候选股票</Space>}
@@ -638,30 +662,6 @@ export function PoolsPage({ navigate }: { navigate: PageNav }) {
                 </Text>
               </Space>
             ) : null}
-          </Card>
-          <Card
-            title={<Space><UnorderedListOutlined />建池预览<Tag color={selectedCodes.length ? "processing" : "default"}>{selectedCodes.length} 只</Tag></Space>}
-            extra={<Button size="small" danger disabled={selectedCodes.length === 0} onClick={clearSelection}>清空</Button>}
-            className="data-card"
-          >
-            {selectedCodes.length === 0 ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="还没有选择股票：在候选列表点「加入」，或用「全选 / 加入本页」批量加入"
-              />
-            ) : (
-              <Space direction="vertical" size={8} className="full-width">
-                <Table
-                  rowKey="code" size="small" pagination={false}
-                  dataSource={selectedCodes.map((code) => ({ code, stock: selectedStocks[code] }))}
-                  columns={selectedColumns}
-                  scroll={{ y: 240, x: 520 }}
-                />
-                <Text type="secondary">
-                  建池以已选股票为准；最低上市天数、覆盖率与停牌规则仍会在后台校验，不满足的股票会被跳过。
-                </Text>
-              </Space>
-            )}
           </Card>
           <LoadGate state={poolsApi}>
             <Card title={<Space><TeamOutlined />已有股票池</Space>} extra={<Button size="small" icon={<ReloadOutlined />} onClick={poolsApi.reload}>刷新</Button>} className="data-card clickable-rows">

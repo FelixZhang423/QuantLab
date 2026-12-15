@@ -19,8 +19,8 @@ def get_master_info() -> Dict[str, Any]:
     return data_service.get_master_info()
 
 @router.get('/api/data/fields')
-def get_fields() -> Dict[str, Any]:
-    return data_service.get_fields()
+def get_fields(include_metadata: bool = True) -> Dict[str, Any]:
+    return data_service.get_fields(include_metadata=include_metadata)
 
 @router.get('/api/data/stocks')
 def get_stocks(q: str = '', limit: int = Query(50, ge=0, le=500), offset: int = Query(0, ge=0),

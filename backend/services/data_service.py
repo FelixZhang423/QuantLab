@@ -168,9 +168,52 @@ def get_master_info() -> Dict[str, Any]:
         }
     )
 
-def get_fields() -> Dict[str, Any]:
+def _field_definition(entry, status):
+    """Expose panel semantics alongside the catalog without loading any observations."""
+    source = entry["source_table"]
+    alias = entry.get("panel_alias")
+    operand = alias or entry.get("name")
+    base = entry.get("derived_from")
+    definition = {
+        "source_column": entry["column"],
+        "formula": None,
+        "update_frequency": None,
+        "expression_example": f"rank({operand})" if status == "usable" and operand and operand.isidentifier() else None,
+        "financial_timing": None,
+    }
+    if source in {live_db.DAILY_TABLE, company_source.VALUATION_TABLE}:
+        definition["update_frequency"] = "交易日日频（面板口径）"
+    if source == company_source.FUNDAMENTAL_TABLE:
+        definition.update(
+            update_frequency="随定期报告披露，按交易日对齐",
+            financial_timing={
+                "report_period": "财务源表 EndDate（报告期末）",
+                "announcement_date": "财务源表 InfoPublDate（日期粒度）",
+                "effective_date": "按股票代码取公告日 ≤ 面板交易日的最近记录。同日披露的多期报告取最新报告期。",
+                "calculation_basis": "取合并报表的定期报告。同一公司同一报告期优先新会计准则，再选最新披露版本。",
+                "timing_note": "公告日只有日期，没有盘中时刻。源表修订版本在对齐前合并，不能据此保证每个历史时点都能复原当时看到的版本。",
+            },
+        )
+        if entry.get("derived") and base:
+            definition["formula"] = f"第一季度 = {base} 本期累计值\n第二至第四季度 = {base} 本期累计值 − 同年上一季度累计值"
+            definition["financial_timing"]["calculation_basis"] += " 单季值使用同年相邻报告期的累计值拆分，缺少上一季度累计值时，第二至第四季度留空。"
+    elif source == company_source.DERIVATIVE_TABLE:
+        definition.update(
+            update_frequency="随可匹配的披露记录，按交易日对齐",
+            financial_timing={
+                "report_period": "财务衍生源表 EndDate（报告期末）",
+                "announcement_date": "按 CompanyCode 与 EndDate 关联财务原始表，取该期合并定期报告最大的 InfoPublDate。",
+                "effective_date": "按股票代码取关联公告日 ≤ 面板交易日的最近记录。公告日解析为缺失的记录不参与匹配。",
+                "calculation_basis": "直接读取财务衍生源表的指标值，具体指标口径见字段元数据。",
+                "timing_note": "使用关联公告日的日期粒度，未区分盘中时刻。源表指标的历史修订版本未在此目录验证。",
+            },
+        )
+    return definition
+
+
+def get_fields(*, include_metadata: bool = True) -> Dict[str, Any]:
     catalog = _field_catalog()
-    metadata, metadata_error = _field_metadata()
+    metadata, metadata_error = _field_metadata() if include_metadata else (None, None)
     fields: List[Dict[str, Any]] = []
     for entry in catalog:
         table = str(entry.get("source_table"))
@@ -197,6 +240,7 @@ def get_fields() -> Dict[str, Any]:
                 "dimension": entry.get("dimension"),
                 "derived": bool(entry.get("derived")),
                 "derived_from": entry.get("derived_from"),
+                **_field_definition(entry, status),
             }
         )
     counts = Counter(field["status"] for field in fields)
@@ -204,7 +248,7 @@ def get_fields() -> Dict[str, Any]:
         {
             "total": len(fields),
             "fields": fields,
-            "offline": metadata is None,
+            "offline": include_metadata and metadata is None,
             "metadata_error": metadata_error,
             "status_counts": dict(counts),
         }

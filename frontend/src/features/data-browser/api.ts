@@ -49,6 +49,17 @@ export type FieldInfo = {
   derived?: boolean;
   /** 单季字段的来源累计字段 */
   derived_from?: string | null;
+  source_column?: string;
+  formula?: string | null;
+  update_frequency?: string | null;
+  expression_example?: string | null;
+  financial_timing?: {
+    report_period: string;
+    announcement_date: string;
+    effective_date: string;
+    calculation_basis: string;
+    timing_note: string;
+  } | null;
 };
 
 export type StockInfo = {
@@ -187,13 +198,13 @@ export type ExpressionCalculation = {
 
 export const dataApi = {
   master: () => apiGet<MasterInfo>("/api/data/master"),
-  fields: () => apiGet<{
+  fields: (includeMetadata = true) => apiGet<{
     total: number;
     fields: FieldInfo[];
     offline?: boolean;
     metadata_error?: string | null;
     status_counts?: Record<FieldStatus, number>;
-  }>("/api/data/fields"),
+  }>(includeMetadata ? "/api/data/fields" : withQuery("/api/data/fields", { include_metadata: false })),
   stocks: (params: { q?: string; limit?: number; offset?: number; industries?: string[]; exchanges?: string[]; boards?: string[]; listed_states?: string[]; suspended?: string; sort_by?: string; sort_order?: string; refresh?: boolean } = {}) =>
     apiGet<{ total: number; total_rows: number; n_stocks_all: number; items: StockInfo[]; cached: boolean; queried_at: string; cache_ttl_seconds: number }>(
       withQuery("/api/data/stocks", params),
