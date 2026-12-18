@@ -92,19 +92,19 @@ def require_admin(user=Depends(require_user)):
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=256)
-    password: str = Field(min_length=12, max_length=256)
+    password: str = Field(min_length=6, max_length=256)
 
 
 class NewUser(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     display_name: str = Field(min_length=1, max_length=100)
-    password: str = Field(min_length=12, max_length=256)
+    password: str = Field(min_length=6, max_length=256)
 
 
 class UserUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=100)
     enabled: bool | None = None
-    password: str | None = Field(default=None, min_length=12, max_length=256)
+    password: str | None = Field(default=None, min_length=6, max_length=256)
 
 
 @router.post("/password", dependencies=[Depends(require_write_header)])

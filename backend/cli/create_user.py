@@ -14,8 +14,8 @@ def main():
     name = args.name.strip()
     if not (1 <= len(username) <= 100 and 1 <= len(name) <= 100):
         parser.error("用户名及姓名长度应为 1 至 100 个字符")
-    password = getpass("密码（至少 12 个字符）: ")
-    if not 12 <= len(password) <= 256 or password != getpass("确认密码: "):
+    password = getpass("密码（至少 6 个字符）: ")
+    if not 6 <= len(password) <= 256 or password != getpass("确认密码: "):
         parser.error("密码长度不符合要求或两次输入不一致")
     hashed = password_hash(password)
     with transaction() as cursor:

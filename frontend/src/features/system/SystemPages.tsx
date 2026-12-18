@@ -9,7 +9,7 @@ const actions: Record<string, string> = {
   login: "登录", login_failed: "登录失败", logout: "退出", change_password: "修改密码",
   rename_user: "修改显示名", create_user: "创建账号", enable_user: "启用账号", disable_user: "停用账号", reset_password: "重置密码",
 };
-const passwordRules = [{ required: true, min: 12, max: 256, message: "请输入 12 至 256 个字符" }];
+const passwordRules = [{ required: true, min: 6, max: 256, message: "请输入 6 至 256 个字符" }];
 
 function ConfirmPasswordField() {
   return <Form.Item name="confirm_password" label="确认密码" dependencies={["password"]}

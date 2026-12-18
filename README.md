@@ -1,111 +1,122 @@
-# QuantLab（生成因子＋回测系统）
+# QuantLab · 生成因子＋回测系统
 
-QuantLab 是股票因子生成、回测与组合研究平台，不依赖 Qlib。公司 ClickHouse 是唯一生产数据源；研究任务先取得不可变 Parquet 快照，再在本地训练、回测和组合。
+QuantLab 是面向股票因子研究的工作台，覆盖建池、PPO 因子生成、测试集确认、因子入库、单因子与批量回测，以及组合选股。行情、估值和财务数据来自公司 ClickHouse，研究任务使用可复现的 Parquet 快照。
 
-## 数据流程
+## 功能入口
 
-```text
-ClickHouse → 股票池筛选 → 不可变 Parquet 快照 → train/valid/test memmap
-                                      └→ PPO → candidate → 测试确认 → confirmed → 回测／组合 → 结果中心
+| 模块 | 主要功能 |
+| --- | --- |
+| 任务中心 | 查看建池、因子生成、回测、组合和模型解读等后台任务的进度与结果 |
+| 数据配置 | 浏览行情与快照概况，按分类检索字段及其口径，查阅算子并测试表达式 |
+| 股票管理 | 查看个股行情，跨筛选条件挑选候选股票建池，按历史回撤对池内股票分层 |
+| 因子研究 | 配置 PPO 字段和算子、自动划分研究区间、管理合格因子池与正式因子库 |
+| 策略回测 | 手动输入表达式做单因子回测，或从同池正式因子库选择因子批量回测，查看基准对照和调仓明细 |
+| 组合选股 | 从所选股票池的正式因子库选择因子，生成组合并查看回测和指定信号日的选股清单 |
+| 系统管理 | 管理本地账号与角色，查看审计日志 |
+
+## 本地启动
+
+开发环境推荐 Python 3.12、Node.js 22.12+ 和 pnpm 10。后端声明支持 Python 3.10+，CI 使用 Python 3.12 和 Node.js 22。前端使用 React、TypeScript、Vite、Ant Design 和 ECharts。
+
+### 配置数据源和账号
+
+在仓库根目录执行以下命令，再填写本地配置文件。已有配置文件的环境可直接检查对应配置。
+
+```powershell
+if (-not (Test-Path backend/configs/clickhouse.local.env)) {
+    Copy-Item backend/configs/clickhouse.env.example backend/configs/clickhouse.local.env
+}
+if (-not (Test-Path backend/configs/mysql.local.env)) {
+    Copy-Item backend/configs/mysql.env.example backend/configs/mysql.local.env
+}
 ```
 
-数据预览、股票维度查询、字段目录和建池直接查询 ClickHouse，使用服务端 TTL 缓存。研究任务按股票集合、字段、日期范围、as_of 和查询版本创建或复用快照，训练步骤不访问数据库。行情按交易日对齐；财务和衍生字段按披露日期 as-of 合并，估值按交易日合并。
+- **ClickHouse** 用于取行情、财务、估值和股票信息，需要能访问公司数据源的网络环境。主要参数为 `QL_CH_HOST`、`QL_CH_PORT`、`QL_CH_USER`、`QL_CH_PASSWORD`。
+- **MySQL** 用于登录、会话、审计、正式因子库等功能。填写 `QL_MYSQL_HOST`、`QL_MYSQL_PORT`、`QL_MYSQL_USER`、`QL_MYSQL_PASSWORD` 和 `QL_MYSQL_DATABASE`。使用已有数据库或为项目创建数据库，并给连接账号相应的表初始化和读写权限。
+- **DeepSeek** 按需启用。参考 [模型配置模板](backend/.env.example)，在 `backend/.env.local` 或环境变量中设置 `DEEPSEEK_API_KEY`，供因子命名分类和回测解读等功能使用。凭据保存在本地配置或环境变量中。
 
-## 项目结构
+### 启动后端
 
-| 目录 | 职责 |
-|---|---|
-| `backend/api/` | FastAPI 路由与错误处理 |
-| `backend/services/` | 参数校验、后台任务和结果编排 |
-| `backend/workers/` | 子进程任务启动、分发及状态落盘 |
-| `backend/repositories/` | ClickHouse 查询、快照、股票池、结果与 MySQL 存档 |
-| `backend/custom_bt/` | 因子生成编排、TopK 回测、组合优化、AI 研究代理 |
-| `single_factor/` | PPO 表达式搜索、指标评估及训练缓存 |
-| `quantops/` | NumPy/pandas 算子库、表达式引擎及注册表 |
-| `frontend/src/features/` | React 业务页面 |
-| `backend/tests/`、`quantops/tests/` | 自动化测试 |
-| `docs/`、`提示词合集/` | 研究资料、设计和提示词 |
-
-## 环境与启动
-
-后端使用 Python 3.10+、FastAPI、pandas、NumPy、PyArrow；PPO 另需 PyTorch、Gymnasium 和 sb3-contrib。前端使用 React 19、TypeScript、Vite、Ant Design、ECharts。
+在第一个终端从仓库根目录执行。首次部署时运行账号创建命令，按提示输入密码。已有可用账号时可直接启动 API。
 
 ```powershell
 cd backend
 python -m pip install -r requirements.txt
+python -m cli.create_user admin --name 管理员 --role admin
 python -m api
 ```
 
-默认 API 地址为 `http://127.0.0.1:8000`，通过 `QL_API_HOST` / `QL_API_PORT` 覆盖。在公司网络内配置 `backend/configs/clickhouse.local.env`（参考同目录模板）或对应环境变量；不要将凭据写入快照或版本库。
+API 默认监听 `127.0.0.1:8000`，可通过 `QL_API_HOST` 和 `QL_API_PORT` 调整。可访问 [健康检查](http://127.0.0.1:8000/api/health) 确认 API 已启动。
+
+### 启动前端
+
+在第二个终端从仓库根目录执行。
 
 ```powershell
 cd frontend
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-前端开发服务器通过 `/api` 代理后端。登录与任务中心等仍含演示逻辑，不能视为后端认证或真实调度；数据总览不再提供模拟导入成功交互。
+浏览器打开 [QuantLab 工作台](http://localhost:8443)，用已创建的账号登录。Vite 将 `/api` 代理到 `http://127.0.0.1:8000`。通过 `PORT` 调整前端端口，通过 `QL_API_TARGET` 指定后端地址。
 
-## 研究工作流
+## 研究流程
 
-在 `backend/` 下执行：
+1. 在「股票池创建」筛选候选股票，确认建池名单与筛选窗口。
+2. 在「因子生成」选择研究范围、字段与算子。系统按交易日默认划分训练、验证、测试为 60% / 20% / 20%，相邻区间留出目标持有期。Web 因子生成任务完成后自动提交测试集确认，合格结果进入合格因子池。
+3. 在「因子库」对合格因子执行相关性筛选入库，按股票池维护正式因子。批量回测与组合使用库内因子。单因子回测也可以手动输入表达式。
+4. 在「回测结果」比较区间收益、同池等权和随机 TopK，对照实际调仓、成交和分组收益。TopK 信号不足时，跳过该次调仓并保留原持仓，明细记录有效信号数。结果页支持手动生成大模型解读。
+5. 在「组合选股」构建并回测因子组合，再到「组合结果」查看选股清单。
 
-```powershell
-python -m cli create-pool --config configs/pools/liquid_500.yaml
-python -m cli generate-factors --pool <pool_id> --config configs/factor_generation.yaml
-python -m cli confirm-factors --factor-run <run_id> --config configs/factor_generation.yaml
-python -m cli backtest-factors --pool <pool_id> --factor-run <run_id> --config configs/default.yaml
-python -m cli compose-factors --pool <pool_id> --factor-run <run_id> --config configs/default.yaml --sweep-sizes 10,20,30 --weight-method equal
-```
+命令行可从 `backend/` 运行 `python -m cli --help`。批量回测和组合可通过可重复传入的 `--library-factor-id` 指定正式库记录 ID。
 
-第一次研究任务构建快照；相同请求复用已发布快照。首次构建可涉及多个源表的 SQL，不等于所有字段只能执行一条 SQL。回测与组合优先绑定因子运行的快照；字段或范围不满足时应明确报错，不得静默覆盖或补查。Web 上也可创建股票池、生成因子、提交手动/批量回测、做等权因子组合并查看最新一期选股清单。
+## 数据口径与运行产物
 
-## 不可变快照
+行情与估值按交易日对齐，财务原始和财务衍生字段按公告日期回看匹配。字段页可以从项目字段目录读取字段定义。报告期、公告日和面板生效规则见字段详情。
 
-```text
-var/data_cache/snapshots/<snapshot_id>/
-├── panel.parquet
-├── manifest.json
-└── checksums.json
-```
+研究快照保存在 `var/data_cache/snapshots/<snapshot_id>/`，包含 `panel.parquet`、`manifest.json` 和 `checksums.json`。快照按股票集合、字段、日期范围及请求版本等条件创建或复用。完成校验后发布，刷新会产生新版本。`as_of` 记录数据捕获标签，历史时点的复现依赖已保存的快照或数据源的历史版本。
 
-manifest 包含 `snapshot_id`、`created_at`、`data_source`、源表、`pool_id`、字段、请求区间、`as_of`、实际日期范围、行数、股票数、`query_hash`、`source_signature`、`schema_hash` 和版本。清单不得包含密码或 token。
+| 路径 | 内容 |
+| --- | --- |
+| `var/data_cache/pools/` | 本地股票池清单 |
+| `var/data_cache/factor_runtime/` | 从快照派生的训练缓存 |
+| `var/factor_runs/` | 因子生成和确认产物 |
+| `var/outputs/jobs/` | 后台任务状态与执行日志 |
+| `var/outputs/saved_backtests/` | 回测净值、成交明细、解读等结果文件 |
+| `var/stock_risk/` | 股票风险分层结果与分类历史 |
+| `backend/outputs/logs/` | API 应用日志与访问日志 |
 
-构建过程在唯一临时目录内完成，验证后原子发布。发布后的面板与清单不被原地更新；刷新创建新快照。默认不自动清理被任务引用的快照。指定已有快照复用时无需重新查询业务数据；公司库不可用时仍可读取已保存且完整的快照。
+`QL_VAR_ROOT` 可覆盖默认运行目录。跨环境迁移时，按任务引用一起迁移股票池、快照、因子运行和回测结果，并按需迁移 MySQL 中的研究记录。
 
-`source_signature` 标识逻辑来源，不能代替内容校验和。源库补数或修订后，需要新的源版本/as_of 或显式刷新才能创建新的快照；完全离线的复用不会自动发现源端变化。`as_of` 是本次数据捕获的版本标签，不是历史数据库时间旅行保证；没有源端历史版本能力时，不能据此重建任意过去时刻。
+## 开发与验证
 
-运行期文件位于 `var/`，不入库：`data_cache/pools` 为股票池清单，`data_cache/factor_runtime` 为派生训练缓存，`factor_runs` 为因子运行，`outputs/jobs` 为状态和日志，`outputs/saved_backtests` 为统一结果中心。CSV 仅作为小型结果导出格式，不作为生产行情输入。
+| 目录 | 职责 |
+| --- | --- |
+| `backend/api/`、`backend/services/` | FastAPI 接口与业务编排 |
+| `backend/repositories/`、`backend/workers/` | 数据访问、文件存储与后台任务 |
+| `backend/custom_bt/` | 因子研究、回测撮合、组合、风险分层与解读 |
+| `single_factor/`、`quantops/` | PPO 表达式搜索与算子实现 |
+| `frontend/src/features/` | Web 工作台业务页面 |
 
-## 配置
-
-| 文件 | 内容 |
-|---|---|
-| `backend/configs/pools/liquid_500.yaml` | ClickHouse 建池筛选窗口、流动性及覆盖率 |
-| `backend/configs/factor_generation.yaml` | 字段、切分、快照、质量阈值与 PPO 预算 |
-| `backend/configs/default.yaml` | 快照配置与 TopK 回测区间、成本、滑点、权重 |
-| `backend/configs/ai_research_agent.yaml` | LLM 与工具执行策略、ClickHouse/快照上下文 |
-
-## 旧数据迁移
-
-本地主缓存 `var/data_cache/master` 和巨大 CSV 运行链路已废弃，相关导入命令与执行分支删除，不再保留 fallback。旧 local 股票池或仅绑定旧来源的 factor run 可以查看历史产物，但不能直接重新执行，也不能把来源标签改成 ClickHouse 复用。请从公司库重新建池和生成，绑定新快照。
-
-历史结果目录、下载接口和结果 CSV 保持兼容。此次迁移不会删除磁盘上的历史数据或回测文件。复制研究运行到其他机器时同时复制所引用的快照、股票池及运行清单。
-
-## 验证
+在 `backend/` 执行后端测试。
 
 ```powershell
-cd backend
-python -m pytest tests -q
+python -m pip install pytest pytest-subtests
+python -m pytest -q tests
 ```
 
+在 `frontend/` 执行类型检查、回归测试和构建。
+
 ```powershell
-cd frontend
 pnpm exec tsc --noEmit
+node --experimental-strip-types --test src/features/factor-backtest/validity.test.mjs
 pnpm build
 ```
 
-详细端点见 [后端 API 文档](backend/docs/web_api.md)，AI 工具流程见 [研究代理说明](backend/docs/ai_research_flow.md)。
+## 参考资料
 
-
-两阶段门槛、测试确认与切分隔离见 [因子确认说明](backend/docs/factor_confirmation.md)。
+- [Web API](backend/docs/web_api.md)
+- [因子确认](backend/docs/factor_confirmation.md)与[因子回测](backend/docs/factor_backtest.md)
+- [因子使用方向](backend/docs/factor_direction.md)
+- [AI 研究流程](backend/docs/ai_research_flow.md)
+- [不可变快照迁移记录](docs/2026-11-08-clickhouse-snapshot-migration.md)
