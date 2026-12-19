@@ -13,7 +13,6 @@ import yaml
 from custom_bt.alpha import alpha_components, canonical_alpha_expression, combine_alphas, normalize_alpha_defs
 from custom_bt.engine import BacktestConfig, run_backtest
 from repositories.job_store import atomic_write_json, now, update_job_status
-from repositories.local_store import normalize_code
 from repositories.snapshot_store import load_snapshot
 from config.settings import SNAPSHOT_ROOT
 from repositories.pool_store import load_pool_codes, load_pool_manifest
@@ -63,21 +62,6 @@ def create_backtest_job(
         },
     )
     return job_dir
-
-
-def _filter_panel(panel: pd.DataFrame, start_date: Any = None, end_date: Any = None, codes: list[str] | None = None) -> pd.DataFrame:
-    if panel.empty:
-        return panel
-    filtered = panel.copy()
-    filtered["date"] = pd.to_datetime(filtered["date"], errors="coerce")
-    if start_date is not None:
-        filtered = filtered[filtered["date"] >= pd.Timestamp(start_date)]
-    if end_date is not None:
-        filtered = filtered[filtered["date"] <= pd.Timestamp(end_date)]
-    if codes is not None:
-        selected = {normalize_code(code) for code in codes}
-        filtered = filtered[filtered["code"].map(normalize_code).isin(selected)]
-    return filtered.sort_values(["date", "code"]).reset_index(drop=True)
 
 
 def _load_backtest_panel(config: Dict[str, Any]) -> pd.DataFrame:

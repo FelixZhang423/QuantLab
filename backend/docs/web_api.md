@@ -390,7 +390,7 @@ var/outputs/saved_backtests/manual/<job_id>/<run_name>/
 
 ### 2.11 结果详情页（2026-10-27 起只读真实结果）
 
-前端 `frontend/src/App.tsx` 的「结果详情」不再使用 mock 任务/演示数据：
+前端「结果详情」由 `frontend/src/app/App.tsx` 接入，使用真实任务与回测结果。
 
 - 结果列表来自 `GET /api/results`，默认打开 `created_at` 最新的一条；从手动回测或因子批次页带 `run_key` 进入时直接打开对应结果。下拉框只列真实结果。
 - `RealResultView` 通过 `GET /api/results/detail?run_key=` 渲染指标卡、净值/回撤、年度图与年度表；参数区兼容两种 config：手动结果读 `config.backtest`，因子/旧版结果读扁平 `config`（`splitResultConfig`）。

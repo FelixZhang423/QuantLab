@@ -31,10 +31,6 @@ def _date_level(x: pd.Series) -> pd.Index:
     return x.index.get_level_values("date")
 
 
-def _code_level(x: pd.Series) -> pd.Index:
-    return x.index.get_level_values("code")
-
-
 def _rank(x: pd.Series) -> pd.Series:
     return x.groupby(level="date").rank(pct=True)
 

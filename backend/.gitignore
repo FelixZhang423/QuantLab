@@ -2,4 +2,5 @@
 .env.*
 .env.local
 !.env.example
+/api.log
 

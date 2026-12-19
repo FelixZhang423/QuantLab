@@ -1,5 +1,7 @@
 # AI Research Agent Foundation Implementation Plan
 
+> Historical implementation plan. For current commands and configuration, see the [AI research guide](../../ai_research_flow.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the first foundation layer for a provider-agnostic AI quant research Agent: config loading, research schemas, local context retrieval, prompt construction, research debate scaffolding, tool-loop limits, and experiment/reflection memory.

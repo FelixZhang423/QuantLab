@@ -1,5 +1,7 @@
 # Operator Unification Implementation Plan
 
+> Historical implementation plan. For current entry points and commands, see the [project README](../../../../README.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make PPO generation, manual backtests, factor backtests, composite backtests, and Streamlit results use one user-facing operator grammar backed by one registry, then move results into one saved-results center.
