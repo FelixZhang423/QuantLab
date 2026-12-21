@@ -119,4 +119,3 @@ pnpm build
 - [因子确认](backend/docs/factor_confirmation.md)与[因子回测](backend/docs/factor_backtest.md)
 - [因子使用方向](backend/docs/factor_direction.md)
 - [AI 研究流程](backend/docs/ai_research_flow.md)
-- [不可变快照迁移记录](docs/2026-11-08-clickhouse-snapshot-migration.md)
