@@ -14,7 +14,7 @@ import {
   ReloadOutlined, ToolOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
-import type { CompositionScreenRefreshResponse } from "./api";
+import type { CompositionScreenRefreshResponse, CompositionTradeIndicator, CompositionTradeRule } from "./api";
 import { ApiError } from "../../shared/api/base";
 import type { PageNav } from "../../app/navigation";
 import {
@@ -77,6 +77,9 @@ const STAGE_LABELS: Record<string, string> = {
 };
 
 const SCREEN_STATUS: Record<string, { label: string; color: string }> = {
+  rule_exit: { label: "规则退出", color: "red" },
+  rule_filtered: { label: "规则过滤", color: "default" },
+  hold_candidate: { label: "保留持仓", color: "blue" },
   buyable: { label: "次日可买", color: "green" },
   pending_next_open: { label: "待开盘确认", color: "blue" },
   blocked: { label: "次日不可买", color: "orange" },
@@ -84,11 +87,23 @@ const SCREEN_STATUS: Record<string, { label: string; color: string }> = {
 };
 
 const BLOCKED_LABELS: Record<string, string> = {
+  rule_sell: "规则给出卖出信号",
+  rule_missing: "无可用买入信号",
+  rule_neutral: "规则无买卖指令",
   next_open_missing_row: "下一交易日无行情",
   next_open_suspended: "下一交易日停牌",
   next_open_missing: "下一交易日无有效开盘价",
   next_open_limit_up: "成交日开盘达到涨停价",
 };
+
+const TRADE_INDICATORS = ["LC", "XK", "YOUYOU1", "D4"] as const;
+const TRADE_RULE_LABELS: Record<CompositionTradeRule, string> = {
+  LC: "量潮 LC", XK: "四色谱 XK", YOUYOU1: "悠悠曲线 YOUYOU1", D4: "随量逐流 D4", VOTE: "四套规则投票",
+};
+const TRADE_FIELDS: Record<CompositionTradeIndicator, string> = {
+  LC: "COLOR", XK: "XC_COLOR", YOUYOU1: "YY", D4: "DHT,DIRECT",
+};
+const RULE_SIGNAL_LABELS = { buy: "买入", sell: "卖出", neutral: "无指令", missing: "缺失" };
 
 export function CompositionPage({ navigate, initialResult, initialSelection, resultsOnly = false }: { navigate: PageNav; initialSelection?: LibrarySelection; initialResult?: [string, string | null, string[]?]; resultsOnly?: boolean }) {
 
@@ -108,6 +123,9 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const [selectionQuantile, setSelectionQuantile] = useState(0.1);
   const [alphaThreshold, setAlphaThreshold] = useState(0.5);
   const [bufferRatio, setBufferRatio] = useState(0.2);
+  const [tradeRule, setTradeRule] = useState<CompositionTradeRule | "off">("off");
+  const [tradeRuleFiles, setTradeRuleFiles] = useState<Partial<Record<CompositionTradeIndicator, File>>>({});
+  const requiredTradeFiles = tradeRule === "off" ? [] : tradeRule === "VOTE" ? TRADE_INDICATORS : [tradeRule];
 
   const [jobId, setJobId] = useState<string | null>(null);
   const [submission, setSubmission] = useState<FactorCompositionResponse | null>(null);
@@ -289,6 +307,10 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       message.error("单股上限必须在 (0, 1] 之间");
       return;
     }
+    if (tradeRule !== "off" && selectionRule !== "top_n") {
+      message.error("叠加买卖规则需要使用 TopK 选股");
+      return;
+    }
     const payload: FactorCompositionRequest = {
       pool_id: poolId,
       library_factor_ids: selectionMode === "manual" ? selectedLibraryIds : undefined,
@@ -308,11 +330,24 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       alpha_threshold: alphaThreshold,
       buffer_ratio: bufferRatio,
     };
-    setSubmitting(true);
-    setJobWarnings([]);
-    setCompositionId(null);
-    finishedRef.current = null;
     try {
+      async function readSignalFile(indicator: CompositionTradeIndicator) {
+        const file = tradeRuleFiles[indicator];
+        if (!file || file.size === 0 || file.size > 8 * 1024 * 1024) {
+          throw new Error(`请选择 ${TRADE_RULE_LABELS[indicator]} 的信号 CSV，文件大小须在 8 MB 以内`);
+        }
+        return file.text();
+      }
+      setSubmitting(true);
+      if (tradeRule === "VOTE") {
+        const [LC, XK, YOUYOU1, D4] = await Promise.all(TRADE_INDICATORS.map(readSignalFile));
+        payload.trade_rule = { rule: tradeRule, signal_files: { LC, XK, YOUYOU1, D4 } };
+      } else if (tradeRule !== "off") {
+        payload.trade_rule = { rule: tradeRule, signals_csv: await readSignalFile(tradeRule) };
+      }
+      setJobWarnings([]);
+      setCompositionId(null);
+      finishedRef.current = null;
       const response = await api.createFactorComposition(payload);
       setSubmission(response);
       setJobId(response.job_id);
@@ -455,6 +490,10 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
         return <Tag color={meta.color}>{meta.label}</Tag>;
       },
     },
+    ...(screenSummary?.trade_rule ? [{
+      title: "规则信号", dataIndex: "rule_signal", width: 96,
+      render: (value: CompositionScreenRow["rule_signal"]) => RULE_SIGNAL_LABELS[value ?? "missing"],
+    }] : []),
     {
       title: "目标权重", dataIndex: "target_weight", width: 92, align: "right",
       render: (value: number) => fmtPercent(value, 2),
@@ -483,7 +522,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   ];
 
   const visibleScreenRows = useMemo(
-    () => (screen?.rows ?? []).filter((row) => (onlySelected ? row.selected : true)),
+    () => (screen?.rows ?? []).filter((row) => !onlySelected || row.selected || row.status === "rule_exit"),
     [screen, onlySelected],
   );
 
@@ -667,6 +706,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
               <Text type="secondary">选股方式</Text>
               <Select
                 className="full-width" value={selectionRule}
+                disabled={tradeRule !== "off"}
                 onChange={(value) => setSelectionRule(value as StockSelectionRule)}
                 options={(Object.keys(STOCK_SELECTION_LABELS) as StockSelectionRule[]).map((value) => ({
                   value,
@@ -711,6 +751,35 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
               </Text>
             </Col>
           </Row>
+          <Flex gap={12} wrap align="center">
+            <label htmlFor="composition-trade-rule">买卖规则</label>
+            <Select id="composition-trade-rule" value={tradeRule} style={{ minWidth: 180 }}
+              onChange={(value: CompositionTradeRule | "off") => {
+                setTradeRule(value);
+                setTradeRuleFiles({});
+                if (value !== "off") setSelectionRule("top_n");
+              }}
+              options={[{ value: "off", label: "关闭" }, ...Object.entries(TRADE_RULE_LABELS).map(([value, label]) => ({ value, label }))]}
+            />
+            {tradeRule !== "off" && <>
+              {requiredTradeFiles.map(indicator => <Space key={`${tradeRule}-${indicator}`}>
+                <label htmlFor={`composition-rule-file-${indicator}`}>{TRADE_RULE_LABELS[indicator]} CSV</label>
+                <input id={`composition-rule-file-${indicator}`} type="file" accept=".csv,text/csv" onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  setTradeRuleFiles(current => ({ ...current, [indicator]: file }));
+                }} />
+                <Text code>date,code,available_date,{TRADE_FIELDS[indicator]}</Text>
+              </Space>)}
+              <Text type="secondary">
+                使用 UTF-8，股票代码用纯数字，日期用 YYYY-MM-DD。available_date 填信号首次在收盘时可知的日期。
+                单股目标权重 {fmtPercent(Math.min(1 / topK, maxWeight), 2)}，未占用的席位留现金。
+              </Text>
+              {requiredTradeFiles.includes("D4") && <Text type="secondary">
+                D4 的拐点记录填写实际确认日期。晚确认的拐点从确认日开始参与比较。
+              </Text>}
+              {tradeRule === "VOTE" && <Text type="secondary">至少 3 票买入且无卖出票才建仓，至少 2 票卖出才退出。无指令和缺失不计票。</Text>}
+            </>}
+          </Flex>
           <Text type="secondary">
             z-clip 将每日截面 z-score 截断到 ±{zClip ?? "∞"}；留空表示不截断。等权组合不做权重优化，
             综合分 = 各因子方向调整后每日截面 z-score 的等权平均。
@@ -862,6 +931,19 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                 <Col span={6}><Card className="metric-card metric-cyan"><Statistic title="参与因子数" value={detail.weights.length} suffix="个" /></Card></Col>
               </Row>
               <ExecutionLimitNotice summary={detail.result.backtest_summary} />
+              {detail.result.factor_only_summary && <Table size="small" rowKey="name" pagination={false}
+                dataSource={[
+                  { name: "纯因子", ...detail.result.factor_only_summary },
+                  { name: "叠加买卖规则", ...detail.result.backtest_summary },
+                ]}
+                columns={[
+                  { title: "同组因子回测", dataIndex: "name" },
+                  { title: "累计收益", dataIndex: "total_return", render: (value) => fmtPercent(value) },
+                  { title: "最大回撤", dataIndex: "max_drawdown", render: (value) => fmtPercent(value) },
+                  { title: "平均持仓数", dataIndex: "average_holding_count", render: (value) => fmtNumber(value, 1) },
+                  { title: "平均股票仓位", dataIndex: "average_stock_exposure", render: (value) => fmtPercent(value) },
+                  { title: "平均换手", dataIndex: "average_turnover", render: (value) => fmtPercent(value) },
+                ]} />}
               <Row gutter={12} className="note-action">
                 <Col span={6}><Card className="metric-card metric-green"><Statistic title="年化收益" value={fmtPercent(detail.result.backtest_summary.annual_return)} /></Card></Col>
                 <Col span={6}><Card className="metric-card metric-blue"><Statistic title="夏普" value={fmtNumber(detail.result.backtest_summary.sharpe, 2)} /></Card></Col>
@@ -926,7 +1008,10 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                       {screenSummary?.execution_pending
                         ? "下一交易日行情尚未入库，当前按排名展示候选，待开盘行情入库后校验停牌、开盘价及涨停状态，再按排名递补。"
                         : "系统按下一交易日行情检查停牌、开盘价是否有效，以及开盘价是否达到涨停价，跳过不可买股票，沿排名递补至 TopK 或可买股票耗尽。"}
-                      单股计划权重为 <Text strong>{fmtPercent(screenSummary?.planned_weight_per_stock, 2)}</Text>，取实际入选数量等权值与单股权重上限的较小值。
+                      单股计划权重为 <Text strong>{fmtPercent(screenSummary?.planned_weight_per_stock, 2)}</Text>。
+                      {screenSummary?.trade_rule
+                        ? "固定按 TopK 分配席位权重，规则过滤后空出的席位留现金。"
+                        : "取实际入选数量等权值与单股权重上限的较小值。"}
                       展开下方股票行可查看各因子的分数和加权贡献。
                     </Typography.Paragraph>
                   </div>
@@ -941,6 +1026,12 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                     {screenSummary?.execution_pending ? "待下一交易日开盘" : `执行日 ${screenSummary?.execution_date ?? "—"}`}
                   </Tag>
                   <Tag color="purple">选股 {screenSelectionLabel}</Tag>
+                  {screenSummary?.trade_rule && <>
+                    <Tag>规则 {TRADE_RULE_LABELS[screenSummary.trade_rule]}</Tag>
+                    <Tag>规则过滤 {screenSummary.rule_filtered_count ?? 0} 只</Tag>
+                    <Tag>计划股票仓位 {screenSummary.skip_reason ? "沿用原仓及规则退出" : fmtPercent(screenSummary.planned_stock_exposure)}</Tag>
+                    {screen?.holdings_as_of && <Tag>模拟持仓截至 {screen.holdings_as_of}</Tag>}
+                  </>}
                   {screenSelectionMode === "quantile" && screenSummary?.selection_quantile != null && (
                     <Tag>分位 {fmtPercent(screenSummary.selection_quantile, 1)}</Tag>
                   )}
@@ -985,6 +1076,10 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
                   <Text type="secondary">返回 {screen?.returned_rows ?? 0} / {screen?.total_returned_rows ?? 0} 行</Text>
                 </Space>
               </Flex>
+              {screenSummary?.skip_reason && <Alert type="warning" showIcon message="有效因子分数不足，跳过排名换仓，仍检查规则退出。" />}
+              {!!screenSummary?.rule_exit_codes?.length && <Text type="secondary">
+                规则退出指令 {screenSummary.rule_exit_codes.join("、")}，实际成交以开盘撮合为准。
+              </Text>}
               {screenSummary?.execution_pending && (
                 <Alert type="info" showIcon className="note-action"
                   message="当前展示收盘信号生成的候选名单"

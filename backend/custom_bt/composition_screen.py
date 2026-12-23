@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from custom_bt.engine import execution_price_limits
+from custom_bt.composition_trade_rules import CompositionTradeSignals, apply_trade_rule, fixed_slot_weight
 from custom_bt.market_state import analyze_market_state
 from custom_bt.portfolio_selection import (
     select_ranked_codes,
@@ -91,6 +92,7 @@ def build_latest_screen(
     alpha_threshold: float = 0.5,
     buffer_ratio: float = 0.2,
     existing_holdings: Iterable[str] | None = None,
+    trade_signals: CompositionTradeSignals | None = None,
 ) -> dict[str, Any]:
     """生成组合选股清单。
 
@@ -122,13 +124,13 @@ def build_latest_screen(
     scores["code"] = scores["code"].astype(str).str.zfill(6)
     scores["alpha"] = pd.to_numeric(scores["alpha"], errors="coerce")
     scores = scores.dropna(subset=["date", "alpha"])
-    if scores.empty:
+    if scores.empty and (trade_signals is None or signal_date is None):
         raise ValueError("composite alpha has no finite values for screening")
     if signal_date is None:
         signal_date = pd.Timestamp(scores["date"].max())
     else:
         signal_date = pd.Timestamp(signal_date)
-        if signal_date not in set(scores["date"]):
+        if signal_date not in set(scores["date"]) and trade_signals is None:
             raise ValueError(
                 f"signal_date {signal_date.strftime('%Y-%m-%d')} 没有可用的组合分，"
                 "请选择面板内有信号的交易日"
@@ -143,6 +145,17 @@ def build_latest_screen(
     next_date = later_dates[0] if later_dates else None
     signal_rows = data[data["date"] == signal_date].set_index("code")
     next_rows = data[data["date"] == next_date].set_index("code") if next_date is not None else pd.DataFrame()
+    states = trade_signals.on(signal_date) if trade_signals is not None else {}
+    existing = set(existing_holdings or ())
+    rule_excluded = {}
+    rule_exits = set()
+    skipped = False
+    if trade_signals is not None:
+        if signal_rows.empty:
+            raise ValueError("信号日不在行情面板中")
+        current = current[current["code"].isin(signal_rows.index) & np.isfinite(current["alpha"])].reset_index(drop=True)
+        current["rank"] = np.arange(1, len(current) + 1)
+        skipped = len(current) < min(int(top_k), len(signal_rows))
     industries = None
     if selection_mode == "industry_neutral":
         if "industry" not in data.columns:
@@ -160,6 +173,8 @@ def build_latest_screen(
         existing=existing_holdings or (),
         industries=industries,
     )
+    if trade_signals is not None:
+        ordered, rule_excluded, rule_exits = apply_trade_rule(() if skipped else ordered, existing, states)
     capacity = selection_capacity(selection_mode, int(top_k), len(ordered))
     intended_set = set(ordered[:capacity])
     if next_date is None:
@@ -169,12 +184,14 @@ def build_latest_screen(
         for code in ordered:
             if len(selected_set) >= capacity:
                 break
-            buyable, _reason = _execution_status(code, next_date, next_rows)
-            if buyable:
+            buyable, reason = _execution_status(code, next_date, next_rows)
+            if buyable or (trade_signals is not None and code in existing and reason == "next_open_limit_up"):
                 selected_set.add(code)
     selected_flags = [code in selected_set for code in current["code"].tolist()]
     selected_count = len(selected_set)
     planned_weight = min(1.0 / max(selected_count, 1), float(max_weight_per_stock)) if selected_count else 0.0
+    if trade_signals is not None and selected_count:
+        planned_weight = fixed_slot_weight(int(top_k), float(max_weight_per_stock))
 
     z_by_factor: list[pd.Series] = []
     for component in components:
@@ -211,6 +228,13 @@ def build_latest_screen(
             status = "blocked"
         else:
             status = "not_selected"
+        if trade_signals is not None:
+            if code in rule_exits:
+                status, blocked_reason = "rule_exit", None
+            elif code in rule_excluded:
+                status, blocked_reason = "rule_filtered", rule_excluded[code]
+            elif selected and code in existing and next_date is not None:
+                status = "hold_candidate"
 
         signal_row = signal_rows.loc[code] if code in signal_rows.index else None
         next_row = next_rows.loc[code] if code in next_rows.index else None
@@ -246,6 +270,7 @@ def build_latest_screen(
             "next_ifsuspend": None if next_row is None else _finite(next_row.get("Ifsuspend")),
             "next_if_up": None if next_row is None else _finite(next_row.get("if_up")),
             "buyable_next_open": buyable,
+            **({"rule_signal": states.get(code, "missing")} if trade_signals is not None else {}),
             "contributions": contributions,
         }
 
@@ -272,6 +297,13 @@ def build_latest_screen(
         "total_ranked": int(len(current)),
         "selected_count": selected_count,
         "buyable_count": buyable_count,
+        **({
+            "trade_rule": trade_signals.metadata["rule"],
+            "rule_filtered_count": len(rule_excluded),
+            "rule_exit_codes": sorted(rule_exits),
+            "skip_reason": "insufficient_signals" if skipped else None,
+            "planned_stock_exposure": planned_weight * selected_count,
+        } if trade_signals is not None else {}),
         "selection_mode": selection_mode,
         "selection_quantile": float(selection_quantile),
         "alpha_threshold": float(alpha_threshold),

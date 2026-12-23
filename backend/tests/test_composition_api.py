@@ -11,6 +11,7 @@ import pytest
 
 import common
 from errors import DomainError
+from custom_bt.composition_trade_rules import CompositionTradeSignals
 from repositories import company_source
 from schemas import FactorCompositionRequest, FactorCompositionScreenRefreshRequest
 from services import composition_service
@@ -156,6 +157,24 @@ def test_create_composition_dispatches_selection_mode(composition_env):
     assert config["selection_quantile"] == 0.2
     assert config["alpha_threshold"] == 1.0
     assert config["buffer_ratio"] == 0.5
+
+
+@pytest.mark.parametrize("trade_rule", [
+    {"rule": "LC", "signals_csv": "date,code,available_date,COLOR\n2024-01-02,1,2024-01-02,1\n"},
+    {"rule": "VOTE", "signal_files": {
+        "LC": "date,code,available_date,COLOR\n2024-01-02,1,2024-01-02,1\n",
+        "XK": "date,code,available_date,XC_COLOR\n2024-01-02,1,2024-01-02,1\n",
+        "YOUYOU1": "date,code,available_date,YY\n2024-01-02,1,2024-01-02,36\n",
+        "D4": "date,code,available_date,DHT,DIRECT\n2024-01-02,1,2024-01-02,1,10\n",
+    }},
+])
+def test_create_composition_dispatches_archived_trade_rule(composition_env, trade_rule):
+    response = composition_service.create_factor_composition(_request(trade_rule=trade_rule))
+    job_dir = composition_env["jobs_root"] / response["job_id"]
+    job = json.loads((job_dir / "platform_job.json").read_text(encoding="utf-8"))
+    assert job["payload"]["trade_rule"] == trade_rule
+    with pytest.raises(DomainError, match="只支持 TopK"):
+        composition_service.create_factor_composition(_request(selection_mode="buffer", trade_rule=trade_rule))
 
 
 @pytest.mark.parametrize(
@@ -339,6 +358,37 @@ def test_refresh_composition_screen_honors_saved_selection_mode(composition_env,
 
     assert response["screen"]["selection_mode"] == "quantile"
     assert response["screen"]["selection_quantile"] == 0.5
+
+
+def test_refresh_uses_frozen_signals_and_holdings_on_signal_day(composition_env, monkeypatch):
+    composition_dir = _write_composition_result(composition_env["results_root"])
+    manifest_path = composition_dir / "composition_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    archived = {"rule": "XK", "signals_csv": "date,code,available_date,XC_COLOR\n"
+                "2024-02-01,000001,2024-02-01,4\n2024-02-01,000002,2024-02-01,1\n"}
+    manifest["trade_rule"] = CompositionTradeSignals(**archived).metadata
+    manifest["snapshot_id"] = "original"
+    manifest["backtest_config"] = {"start_date": "2024-02-01", "end_date": "2024-02-02", "top_k": 2,
+                                   "selection_mode": "top_n"}
+    _write_json(manifest_path, manifest)
+    _write_json(composition_dir / "trade_rule_signals.json", archived)
+    result = Path(manifest["sizes"][0]["output_dir"])
+    (result / "daily_report.csv").write_text("date\n2024-02-01\n2024-02-02\n", encoding="utf-8")
+    (result / "positions.csv").write_text("date,code\n2024-02-01,000001\n", encoding="utf-8")
+
+    def original_panel(*args, **kwargs):
+        assert kwargs["snapshot_id"] == "original"
+        panel = _refresh_panel()
+        panel.attrs["snapshot_id"] = "original"
+        return panel, "local"
+
+    monkeypatch.setattr(composition_service, "_load_refresh_panel", original_panel)
+    response = composition_service.refresh_factor_composition_screen(
+        "comp_1", FactorCompositionScreenRefreshRequest(pool_id="pool_a", signal_date="2024-02-01", size=2),
+    )
+    assert response["screen"]["rule_exit_codes"] == ["000001"]
+    assert response["screen"]["holdings_as_of"] == "2024-02-01"
+    assert response["screen"]["signal_snapshot_id"] == "original"
 
 
 def test_get_composition_restores_missing_weight_segments(composition_env):

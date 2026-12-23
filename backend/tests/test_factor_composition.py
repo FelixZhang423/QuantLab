@@ -867,6 +867,27 @@ class FactorCompositionTests(unittest.TestCase):
             self.assertEqual({run["result_type"] for run in runs}, {"composite"})
             self.assertEqual(len(runs), 2)
 
+            admitted_code = pool_manifest["selected_codes"][0]
+            signals_csv = "date,code,available_date,COLOR\n" + "".join(
+                f"{day.date()},{admitted_code},{day.date()},1\n"
+                for day in pd.date_range("2024-01-01", "2024-01-08")
+            )
+            mixed = compose_factors(
+                snapshot_root=root / "snapshots", pools_root=root / "pools", pool_id=pool_manifest["pool_id"],
+                factor_run_dirs=[run_dir], outputs_root=root / "outputs" / "saved_backtests",
+                backtest_config={"start_date": "2024-01-01", "end_date": "2024-01-08", "top_k": 2},
+                target_horizon=1, sweep_sizes=[1], max_factors=1,
+                trade_rule={"rule": "LC", "signals_csv": signals_csv},
+            )
+            mixed_manifest_path = Path(mixed["manifest_path"])
+            mixed_manifest = json.loads(mixed_manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(mixed_manifest["trade_rule"]["rule"], "LC")
+            self.assertTrue((mixed_manifest_path.parent / "trade_rule_signals.json").is_file())
+            mixed_size = mixed_manifest["sizes"][0]
+            self.assertIn("factor_only_summary", mixed_size)
+            self.assertEqual(mixed_size["screen"]["selected_count"], 1)
+            self.assertEqual(mixed_size["screen"]["planned_stock_exposure"], 0.03)
+
     def test_compose_factors_industry_neutral_propagates_to_backtest_and_screen(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

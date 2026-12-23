@@ -1,5 +1,8 @@
 import { apiGet, apiPost, withQuery } from "../../shared/api/base";
 
+export type CompositionTradeIndicator = "LC" | "XK" | "YOUYOU1" | "D4";
+export type CompositionTradeRule = CompositionTradeIndicator | "VOTE";
+
 export type FactorCompositionRequest = {
   snapshot_id?: string;
   as_of?: string;
@@ -36,6 +39,8 @@ export type FactorCompositionRequest = {
   selection_quantile?: number;
   alpha_threshold?: number;
   buffer_ratio?: number;
+  trade_rule?: { rule: CompositionTradeIndicator; signals_csv: string }
+    | { rule: "VOTE"; signal_files: Record<CompositionTradeIndicator, string> };
 };
 
 export type FactorCompositionResponse = {
@@ -88,6 +93,11 @@ export type CompositionScreenSummary = {
   selection_quantile?: number | null;
   alpha_threshold?: number | null;
   buffer_ratio?: number | null;
+  trade_rule?: CompositionTradeRule | null;
+  rule_filtered_count?: number | null;
+  rule_exit_codes?: string[] | null;
+  skip_reason?: string | null;
+  planned_stock_exposure?: number | null;
 };
 
 export type CompositionSizeEntry = {
@@ -97,6 +107,7 @@ export type CompositionSizeEntry = {
   output_dir: string;
   composition_metrics: CompositionMetrics;
   backtest_summary: CompositionBacktestSummary;
+  factor_only_summary?: CompositionBacktestSummary;
   screen: CompositionScreenSummary;
 };
 
@@ -177,6 +188,7 @@ export type CompositionScreenRow = {
   next_ifsuspend: number | null;
   next_if_up: number | null;
   buyable_next_open: boolean | null;
+  rule_signal?: "buy" | "sell" | "neutral" | "missing";
   contributions: CompositionContribution[];
 };
 
@@ -190,6 +202,7 @@ export type CompositionScreenFactor = {
 };
 
 export type CompositionScreen = CompositionScreenSummary & {
+  holdings_as_of?: string;
   market_state?: {
     available: boolean; reason?: string; signal_date?: string; state?: string;
     return_20d?: number; volatility_ratio?: number; rising_ratio?: number | null;

@@ -1,6 +1,7 @@
 """因子组合任务提交与结果查询。"""
 from __future__ import annotations
 
+import csv
 import logging
 import math
 import time
@@ -14,6 +15,7 @@ import common
 from common import _cache_ymd, _live_error, _parse_ymd, _read_json, _safe_child, _sanitize
 from custom_bt.engine import BacktestConfig
 from custom_bt.factor_composition import ensure_industry_column, rebuild_latest_screen
+from custom_bt.composition_trade_rules import CompositionTradeSignals
 from custom_bt.portfolio_selection import SUPPORTED_SELECTION_MODES
 from errors import DomainError, make_error
 from repositories import clickhouse as live_db
@@ -143,6 +145,14 @@ def _resolve_composition_window(
 def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, Any]:
     """提交等权因子组合 + TopK 选股回测任务。"""
     validated = _validate_composition_parameters(request)
+    trade_rule = request.trade_rule.model_dump(exclude_none=True) if request.trade_rule is not None else None
+    if trade_rule is not None:
+        if request.selection_mode != "top_n":
+            raise make_error(status_code=422, detail="买卖规则只支持 TopK 选股")
+        try:
+            CompositionTradeSignals(**trade_rule)
+        except (ValueError, csv.Error) as exc:
+            raise make_error(status_code=422, detail=str(exc)) from None
     from services.factor_library import official_task_factors
 
     if request.factor_run_ids or request.factor_ids is not None:
@@ -242,6 +252,7 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
         "max_factors": validated["max_factors"],
         "z_clip": request.z_clip,
         "target_horizon": request.target_horizon,
+        **({"trade_rule": trade_rule} if trade_rule is not None else {}),
     }
 
     try:
@@ -472,6 +483,9 @@ def _load_refresh_panel(
     expressions: List[str],
     signal_date: date,
     as_of: Optional[str],
+    *,
+    original_range: tuple[str, str] | None = None,
+    snapshot_id: str | None = None,
 ) -> tuple[pd.DataFrame, str]:
     """按最新数据加载信号日及其后续交易日的面板（含表达式回看窗口）。"""
     pool_manifest, codes, _pool_storage = _generation_pool_source(pool_id)
@@ -480,8 +494,8 @@ def _load_refresh_panel(
     except ValueError as exc:
         raise make_error(status_code=422, detail=str(exc)) from None
     config = BacktestConfig(
-        start_date=signal_date.isoformat(),
-        end_date=date.today().isoformat(),
+        start_date=original_range[0] if original_range else signal_date.isoformat(),
+        end_date=original_range[1] if original_range else date.today().isoformat(),
     )
     try:
         panel = load_panel_for_pool(
@@ -492,13 +506,32 @@ def _load_refresh_panel(
             fields=expression_fields(expressions),
             snapshot_root=common.SNAPSHOT_ROOT,
             as_of=as_of,
-            lookback_days=max(160, expression_lookback(expressions)),
+            snapshot_id=snapshot_id,
+            lookback_days=expression_lookback(expressions) if original_range else max(160, expression_lookback(expressions)),
         )
     except live_db.LiveDBError as exc:
         raise _live_error(exc) from None
     except (ValueError, OSError) as exc:
         raise make_error(status_code=422, detail=f"重新加载面板失败：{exc}") from None
     return panel, source
+
+
+def _saved_rule_context(composition_dir: Path, output_dir: Path, metadata: dict, signal_date: date):
+    stored = _read_json(composition_dir / "trade_rule_signals.json")
+    signals = CompositionTradeSignals(**stored)
+    if signals.metadata != metadata:
+        raise ValueError("买卖规则信号文件与原回测记录不一致")
+    daily = pd.read_csv(output_dir / "daily_report.csv", usecols=["date"], parse_dates=["date"])
+    trade_dates = daily["date"]
+    holding_day = trade_dates[trade_dates <= pd.Timestamp(signal_date)].max()
+    holdings = []
+    try:
+        positions = pd.read_csv(output_dir / "positions.csv", usecols=["date", "code"],
+                                parse_dates=["date"], dtype={"code": str})
+        holdings = positions.loc[positions["date"] == holding_day, "code"].tolist()
+    except pd.errors.EmptyDataError:
+        pass
+    return signals, holdings, trade_dates.max()
 
 
 def refresh_factor_composition_screen(
@@ -547,6 +580,22 @@ def refresh_factor_composition_screen(
         raise make_error(status_code=422, detail="因子权重缺少有效表达式，无法刷新选股清单")
 
     existing_holdings = None
+    rule_options = {}
+    original_panel_options = {}
+    last_simulated_date = None
+    if manifest.get("trade_rule") is not None:
+        try:
+            signals, existing_holdings, last_simulated_date = _saved_rule_context(
+                composition_dir, output_dir, manifest["trade_rule"], signal_date,
+            )
+            rule_options["trade_signals"] = signals
+            if pd.Timestamp(signal_date) <= last_simulated_date:
+                original_panel_options = {
+                    "original_range": (backtest_config["start_date"], backtest_config["end_date"]),
+                    "snapshot_id": manifest["snapshot_id"],
+                }
+        except (OSError, ValueError, TypeError, KeyError, csv.Error) as exc:
+            raise make_error(status_code=422, detail=f"无法恢复原回测的买卖规则或持仓：{exc}") from None
     if selection_mode == "buffer":
         previous_path = output_dir / "latest_screen.json"
         if previous_path.is_file():
@@ -565,7 +614,17 @@ def refresh_factor_composition_screen(
         expressions,
         signal_date,
         request.as_of,
+        **original_panel_options,
     )
+    if original_panel_options and pd.Timestamp(signal_date) == last_simulated_date:
+        fresh_panel, _ = _load_refresh_panel(request.pool_id, expressions, signal_date, request.as_of)
+        next_quotes = fresh_panel[fresh_panel["date"] > pd.Timestamp(signal_date)]
+        if not next_quotes.empty:
+            next_quotes = next_quotes[next_quotes["date"] == next_quotes["date"].min()]
+            original_snapshot = panel.attrs.get("snapshot_id")
+            panel = pd.concat([panel, next_quotes], ignore_index=True)
+            panel.attrs["signal_snapshot_id"] = original_snapshot
+            panel.attrs["snapshot_id"] = fresh_panel.attrs.get("snapshot_id")
     if selection_mode == "industry_neutral":
         try:
             ensure_industry_column(panel)
@@ -587,9 +646,13 @@ def refresh_factor_composition_screen(
             alpha_threshold=alpha_threshold,
             buffer_ratio=buffer_ratio,
             existing_holdings=existing_holdings,
+            **rule_options,
         )
     except ValueError as exc:
         raise make_error(status_code=422, detail=str(exc)) from None
+    if rule_options:
+        screen["holdings_as_of"] = min(pd.Timestamp(signal_date), last_simulated_date).date().isoformat()
+        screen["signal_snapshot_id"] = panel.attrs.get("signal_snapshot_id", panel.attrs.get("snapshot_id"))
     if screen.get("execution_pending"):
         # Return a preview without overwriting the previously saved screen.
         screen.pop("flat_rows", None)
@@ -626,6 +689,11 @@ def refresh_factor_composition_screen(
             "selection_quantile",
             "alpha_threshold",
             "buffer_ratio",
+            "trade_rule",
+            "rule_filtered_count",
+            "rule_exit_codes",
+            "planned_stock_exposure",
+            "skip_reason",
         )
     }
     entry["screen_refreshed_at"] = refreshed_at

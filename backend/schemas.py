@@ -1,7 +1,7 @@
 """API 请求体 schema。路由模块只从这里导入，不再内联定义。"""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -79,6 +79,16 @@ class FactorBacktestRequest(BaseModel):
     max_weight_per_stock: float = 0.03
 
 
+CompositionTradeIndicator = Literal["LC", "XK", "YOUYOU1", "D4"]
+CompositionSignalCsv = Annotated[str, Field(min_length=1, max_length=8 * 1024 * 1024)]
+
+
+class CompositionTradeRule(BaseModel):
+    rule: Literal["LC", "XK", "YOUYOU1", "D4", "VOTE"]
+    signals_csv: CompositionSignalCsv | None = None
+    signal_files: dict[CompositionTradeIndicator, CompositionSignalCsv] | None = None
+
+
 class FactorCompositionRequest(BaseModel):
     snapshot_id: Optional[str] = None
     as_of: Optional[str] = None
@@ -117,6 +127,7 @@ class FactorCompositionRequest(BaseModel):
     selection_quantile: float = 0.1
     alpha_threshold: float = 0.5
     buffer_ratio: float = 0.2
+    trade_rule: Optional[CompositionTradeRule] = None
 
 
 class FactorCompositionScreenRefreshRequest(BaseModel):

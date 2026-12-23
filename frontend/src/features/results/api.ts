@@ -51,6 +51,9 @@ export type RebalancePeriod = {
   skip_reason?: string;
   valid_signal_count?: number;
   required_signal_count?: number;
+  rank_rebalance_skipped?: boolean;
+  rule_exit_count?: number;
+  rule_filtered_count?: number;
   factor_return: number | null; benchmark_return: number | null; excess_return: number | null;
   last_period: boolean;
   groups: { group: "high" | "middle" | "low"; ranked: number; count: number; return: number | null }[];
@@ -58,6 +61,8 @@ export type RebalancePeriod = {
 
 export type RebalanceStock = {
   code: string; rank?: number | null; score?: number | null; selected?: boolean; reason?: string | null;
+  rule_signal?: "buy" | "sell" | "neutral" | "missing";
+  rule_exit?: boolean;
   fills: { side: "buy" | "sell"; price?: number; shares?: number; amount?: number; cost?: number }[];
 };
 

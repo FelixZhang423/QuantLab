@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from custom_bt.metrics import annual_metrics, performance_summary
+from custom_bt.composition_trade_rules import CompositionTradeSignals, apply_trade_rule, fixed_slot_weight
 from custom_bt.selection_report import rank_group_returns
 from custom_bt.portfolio_selection import (
     select_ranked_codes,
@@ -114,7 +115,10 @@ def execution_price_limits(row: pd.Series) -> tuple[float, float]:
 
 
 def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: BacktestConfig, *,
-                 capture_selection: bool = True) -> BacktestResult:
+                 capture_selection: bool = True,
+                 trade_signals: CompositionTradeSignals | None = None) -> BacktestResult:
+    if trade_signals is not None and (alpha is None or config.selection_mode != "top_n"):
+        raise ValueError("买卖规则只支持因子 TopK 选股")
     if config.rebalance_freq not in {"1D", "1W", "2W", "1M"} or config.price != "next_open":
         raise ValueError("Supported rebalance_freq: 1D/1W/2W/1M; price must be next_open")
     for name in ("commission", "transfer_fee", "stamp_duty", "buy_cost", "sell_cost", "slippage", "min_cost"):
@@ -162,6 +166,7 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
     missing_limit_sells = 0
     estimated_limits = 0
     observations = {}
+    rule_filtered_total = 0
 
     for i, date in enumerate(dates):
         date = pd.Timestamp(date)
@@ -176,6 +181,7 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
         valid_signal_count = None
         required_signal_count = None
         skipped = False
+        rule_filtered_count = 0
         if scheduled and not equal_weight:
             universe = by_date[signal_date].index
             ranked = ranked.reindex(universe).replace([np.inf, -np.inf], np.nan).dropna()
@@ -195,13 +201,15 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                     "required_signal_count": required_signal_count,
                 }
 
-        if scheduled and not skipped:
+        if scheduled and (not skipped or trade_signals is not None):
             capture = capture_selection and not equal_weight
             trade_start = len(trade_rows)
             issues = {}
             next_panel = today
             candidates = []
-            if equal_weight:
+            if skipped:
+                ordered, capacity = [], 0
+            elif equal_weight:
                 ordered = [str(code) for code in ranked.index]
                 capacity = len(ordered)
             else:
@@ -227,6 +235,14 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 capacity = selection_capacity(
                     config.selection_mode, config.top_k, len(ordered)
                 )
+            rule_exits = set()
+            if trade_signals is not None:
+                ordered, excluded, rule_exits = apply_trade_rule(ordered, holdings, trade_signals.on(signal_date))
+                rule_filtered_count = len(excluded)
+                rule_filtered_total += rule_filtered_count
+                if capture:
+                    issues.update(excluded)
+                    issues.update(dict.fromkeys(rule_exits, "rule_sell"))
             for code in ordered:
                 if code not in next_panel.index:
                     if capture:
@@ -256,13 +272,14 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                           else last_prices[code])
                 for code, shares in holdings.items()
             )
-            max_names = max(int(1.0 / config.max_weight_per_stock), config.top_k)
-            weight = min(1.0 / max(len(candidates), 1), config.max_weight_per_stock)
-            if len(candidates) < max_names:
-                weight = min(weight, 1.0 / max(len(candidates), 1)) if candidates else 0.0
+            weight = fixed_slot_weight(config.top_k, config.max_weight_per_stock) if trade_signals is not None else (
+                min(1.0 / len(candidates), config.max_weight_per_stock) if candidates else 0.0
+            )
             target_value = {code: account_before * weight for code in candidates}
 
             for code, shares in list(holdings.items()):
+                if skipped and code not in rule_exits:
+                    continue
                 if code not in next_panel.index:
                     if capture and code not in target_value:
                         issues[code] = "sell_missing_quote"
@@ -297,7 +314,8 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                 holdings[code] -= shares
                 if holdings[code] <= 1e-10:
                     holdings.pop(code)
-                trade_rows.append({"date": date, "code": code, "side": "sell", "price": price, "shares": shares, "amount": amount, "cost": fee, "reason": "rebalance", **fees})
+                reason = "rule_sell" if code in rule_exits else "rebalance"
+                trade_rows.append({"date": date, "code": code, "side": "sell", "price": price, "shares": shares, "amount": amount, "cost": fee, "reason": reason, **fees})
 
             for code, target in target_value.items():
                 row = next_panel.loc[code]
@@ -348,10 +366,23 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
                      "reason": issues.get(code) or ("no_adjustment" if code in selected and code not in fills else None)}
                     for code in sorted(selected | issues.keys() | fills.keys(), key=lambda code: (ranks.get(code, math.inf), code))
                 ]
+                if trade_signals is not None:
+                    states = trade_signals.on(signal_date)
+                    for stock in stocks:
+                        stock["rule_signal"] = states.get(stock["code"], "missing")
+                        stock["rule_exit"] = stock["code"] in rule_exits
                 observations[date] = {"signal": signal_date, "stocks": stocks,
                                       "valid_signal_count": valid_signal_count,
                                       "required_signal_count": required_signal_count,
                                       "buy_count": sum(any(fill["side"] == "buy" for fill in items) for items in fills.values())}
+                if trade_signals is not None:
+                    observations[date].update(rule_filtered_count=rule_filtered_count, rule_exit_count=len(rule_exits))
+                if skipped:
+                    if fills:
+                        observations[date]["rank_rebalance_skipped"] = True
+                    else:
+                        observations[date].pop("signal")
+                        observations[date].update(skip_reason="insufficient_signals", groups=[])
 
         for code, row in today.iterrows():
             if pd.notna(row["close"]):
@@ -380,6 +411,11 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
     positions = pd.DataFrame(position_rows)
     trades = pd.DataFrame(trade_rows)
     summary = performance_summary(daily_report, config.initial_cash)
+    if trade_signals is not None and not daily_report.empty:
+        summary.update(
+            rule_filtered_total=rule_filtered_total,
+            average_stock_exposure=float((daily_report["stock_value"] / daily_report["account"]).mean()),
+        )
     summary.update(missing_limit_buy_checks=missing_limit_buys,
                    missing_limit_sell_checks=missing_limit_sells,
                    estimated_limit_checks=estimated_limits)
@@ -389,8 +425,10 @@ def run_backtest(panel: pd.DataFrame, alpha: pd.DataFrame | None, config: Backte
     for execution, following in zip(executions, executions[1:] + [None]):
         observation = observations[execution]
         end = dates[-1] if following is None else dates[date_index[following] - 1]
-        observation["groups"] = rank_group_returns(alpha_by_date[observation.pop("signal")],
-                                                    by_date[execution], by_date[pd.Timestamp(end)])
+        signal_day = observation.pop("signal")
+        observation["groups"] = [] if observation.get("rank_rebalance_skipped") else rank_group_returns(
+            alpha_by_date[signal_day], by_date[execution], by_date[pd.Timestamp(end)]
+        )
     rebalances = {day.date().isoformat(): observation for day, observation in observations.items()}
     return BacktestResult(daily_report=daily_report, positions=positions, trades=trades, summary=summary,
                           annual=annual, rebalances=rebalances)

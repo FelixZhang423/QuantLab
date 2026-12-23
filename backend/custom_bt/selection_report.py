@@ -53,7 +53,8 @@ def period_performance(daily: pd.DataFrame, diagnostics: dict | None) -> list[di
                         "buy_count": saved.get("buy_count"), "factor_return": factor, "benchmark_return": benchmark,
                         "excess_return": factor - benchmark if factor is not None and benchmark is not None else None,
                         "groups": saved.get("groups", []), "last_period": not skipped and following == len(report),
-                        **{key: saved[key] for key in ("skip_reason", "valid_signal_count", "required_signal_count") if key in saved}})
+                        **{key: saved[key] for key in ("skip_reason", "valid_signal_count", "required_signal_count",
+                            "rank_rebalance_skipped", "rule_filtered_count", "rule_exit_count") if key in saved}})
         if not skipped:
             next_execution = start
     periods.reverse()

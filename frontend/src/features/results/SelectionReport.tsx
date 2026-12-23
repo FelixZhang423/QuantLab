@@ -12,7 +12,10 @@ const reasons: Record<string, string> = {
   limit_up: "开盘达到涨停价", limit_down: "开盘达到跌停价，保留持仓",
   sell_missing_quote: "卖出时无行情", sell_suspended: "卖出时停牌", sell_invalid_open: "卖出开盘价无效",
   insufficient_cash: "可用资金不足", no_adjustment: "无需调整持仓",
+  rule_sell: "规则卖出", rule_missing: "无可用买入信号",
+  rule_neutral: "规则无买卖指令",
 };
+const ruleSignalLabels = { buy: "买入", sell: "卖出", neutral: "无指令", missing: "缺失" };
 
 function StockFills({ runKey, day }: { runKey: string; day: string }) {
   const data = useApiData(() => resultApi.rebalance(runKey, day), [runKey, day]);
@@ -25,6 +28,10 @@ function StockFills({ runKey, day }: { runKey: string; day: string }) {
         { title: "因子排名", dataIndex: "rank", render: value => value ?? "—" },
         { title: "因子分数", dataIndex: "score", render: value => value?.toFixed(4) ?? "—" },
         { title: "入选", dataIndex: "selected", render: value => value == null ? "—" : value ? <Tag color="blue">入选</Tag> : "否" },
+        ...((data.data?.stocks ?? []).some(row => row.rule_signal != null) ? [{
+          title: "规则信号", dataIndex: "rule_signal", render: (_: unknown, row: RebalanceStock) =>
+            row.rule_exit ? "计划退出" : ruleSignalLabels[row.rule_signal ?? "missing"],
+        }] : []),
         { title: "实际成交", dataIndex: "fills", render: (_, row) => row.fills.length
           ? row.fills.map(fill => `${fill.side === "buy" ? "买入" : "卖出"} ${fill.shares?.toFixed(2) ?? "—"} 股 @ ${fill.price?.toFixed(2) ?? "—"}`).join("；") : "—" },
         { title: "未成交原因", dataIndex: "reason", render: value => reasons[value] ?? "—" },
@@ -39,14 +46,18 @@ export function RebalanceDetails({ detail }: { detail: ResultDetail }) {
       <Text type="secondary">账户收益按计划成交日前一交易日收盘至本期最后一个交易日收盘计算，计入成交费用。跳过的调仓日沿用原持仓，收益归入原持有期。末期截至回测结束日。</Text>
       <Table<RebalancePeriod> size="small" rowKey="execution_date" dataSource={periods}
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
-        expandable={{ rowExpandable: row => !row.skip_reason, expandedRowRender: row => <StockFills runKey={detail.run_key} day={row.execution_date} /> }}
+        expandable={{ rowExpandable: row => !row.skip_reason || Boolean(row.rule_exit_count), expandedRowRender: row => <StockFills runKey={detail.run_key} day={row.execution_date} /> }}
         columns={[
           { title: "信号日", dataIndex: "signal_date" },
           { title: "计划成交日", dataIndex: "execution_date" },
           { title: "有效信号数", dataIndex: "valid_signal_count", align: "right", render: (value, row) =>
             value == null ? "—" : row.required_signal_count == null ? value : `${value} / 至少 ${row.required_signal_count}` },
-          { title: "调仓说明", dataIndex: "skip_reason", render: value =>
-            value === "insufficient_signals" ? <Tag color="gold">有效信号不足，跳过并保留原持仓</Tag> : "—" },
+          { title: "调仓说明", dataIndex: "skip_reason", render: (value, row) => <Space wrap>
+            {row.rank_rebalance_skipped ? <Tag color="gold">因子分数不足，仅执行规则退出</Tag> :
+              value === "insufficient_signals" && <Tag color="gold">有效信号不足，保留原持仓</Tag>}
+            {row.rule_filtered_count != null && <Tag>规则过滤 {row.rule_filtered_count} 只</Tag>}
+            {Boolean(row.rule_exit_count) && <Tag>计划退出 {row.rule_exit_count} 只</Tag>}
+          </Space> },
           { title: "持有期截至", dataIndex: "end_date", render: (value, row) => <>{value ?? "—"}{row.last_period && <Tag style={{ marginLeft: 6 }}>末期</Tag>}</> },
           { title: "实际买入股票数", dataIndex: "buy_count", align: "right", render: value => value ?? "—" },
           { title: "持有期收益", dataIndex: "factor_return", align: "right", render: pct },
