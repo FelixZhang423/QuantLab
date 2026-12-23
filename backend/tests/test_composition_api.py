@@ -138,6 +138,21 @@ def test_create_composition_dispatches_equal_weight_payload(composition_env):
     assert payload["backtest_config"]["alpha_threshold"] == 0.5
     assert payload["backtest_config"]["buffer_ratio"] == 0.2
     assert payload["factor_run_dirs"] == []
+    assert "risk_profile" not in payload
+
+
+def test_composition_uses_saved_risk_settings_and_caps_requested_factor_count(composition_env, monkeypatch):
+    from custom_bt.stock_risk import RiskSettings
+    from services import stock_risk_service
+
+    settings = RiskSettings(update_sessions=17).model_dump(mode="json")
+    monkeypatch.setattr(stock_risk_service, "latest", lambda _: {"result": {"settings": settings}})
+    response = composition_service.create_factor_composition(_request(risk_group="low", max_factors=10, sweep_sizes=[10]))
+    config_path = composition_env["jobs_root"] / response["job_id"] / "platform_job.json"
+    payload = json.loads(config_path.read_text(encoding="utf-8"))["payload"]
+    assert payload["risk_profile"] == {"group": "low", "settings": settings}
+    assert payload["max_factors"] == 1
+    assert payload["sweep_sizes"] == [1]
 
 
 def test_create_composition_dispatches_selection_mode(composition_env):

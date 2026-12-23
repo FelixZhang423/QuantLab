@@ -77,10 +77,10 @@ function StockDetail({ result, row, onClose }: { result: RiskResult; row: RiskRo
   </Drawer>;
 }
 
-export function StockRiskPage() {
+export function StockRiskPage({ initialPoolId }: { initialPoolId?: string }) {
   const { message } = App.useApp();
   const pools = useApiData(api.pools);
-  const [poolId, setPoolId] = useState<string>();
+  const [poolId, setPoolId] = useState(initialPoolId);
   const pool = poolId ?? pools.data?.pools[0]?.pool_id;
   const latest = useApiData(() => pool ? riskApi.latest(pool) : Promise.resolve({ result: null }), [pool]);
   const [settings, setSettings] = useState(defaultSettings);

@@ -55,6 +55,7 @@ export function RebalanceDetails({ detail }: { detail: ResultDetail }) {
           { title: "调仓说明", dataIndex: "skip_reason", render: (value, row) => <Space wrap>
             {row.rank_rebalance_skipped ? <Tag color="gold">因子分数不足，仅执行规则退出</Tag> :
               value === "insufficient_signals" && <Tag color="gold">有效信号不足，保留原持仓</Tag>}
+            {value === "no_risk_candidates" && <Tag color="gold">该画像无候选股票，保留原持仓</Tag>}
             {row.rule_filtered_count != null && <Tag>规则过滤 {row.rule_filtered_count} 只</Tag>}
             {Boolean(row.rule_exit_count) && <Tag>计划退出 {row.rule_exit_count} 只</Tag>}
           </Space> },

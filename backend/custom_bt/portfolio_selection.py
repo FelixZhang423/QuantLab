@@ -140,6 +140,14 @@ def select_ranked_codes(
     return [code for code in codes if code in selected]
 
 
+def minimum_signal_count(mode: str, top_k: int, quantile: float, universe_size: int) -> int:
+    if mode == "threshold":
+        return 1
+    if mode == "quantile":
+        return math.ceil(universe_size * quantile)
+    return min(top_k, universe_size)
+
+
 def selection_capacity(mode: str, top_k: int, ordered_count: int) -> int:
     """本次调仓最多能持有的股票数。"""
     if mode in {"quantile", "threshold"}:

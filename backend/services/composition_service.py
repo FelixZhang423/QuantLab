@@ -16,6 +16,7 @@ from common import _cache_ymd, _live_error, _parse_ymd, _read_json, _safe_child,
 from custom_bt.engine import BacktestConfig
 from custom_bt.factor_composition import ensure_industry_column, rebuild_latest_screen
 from custom_bt.composition_trade_rules import CompositionTradeSignals
+from custom_bt.composition_risk import load_profile_candidates
 from custom_bt.portfolio_selection import SUPPORTED_SELECTION_MODES
 from errors import DomainError, make_error
 from repositories import clickhouse as live_db
@@ -165,6 +166,14 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
         raise make_error(status_code=422, detail="max_factors 不能小于手动选择的因子数量")
 
     pool_manifest, _pool_codes, _pool_storage = _generation_pool_source(request.pool_id)
+    risk_profile = None
+    if request.risk_group is not None:
+        from services.stock_risk_service import latest
+
+        classification = latest(request.pool_id)["result"]
+        if classification is None:
+            raise make_error(status_code=422, detail="请先为该股票池执行风险分层，再按画像组合选股")
+        risk_profile = {"group": request.risk_group, "settings": classification["settings"]}
     try:
         source = company_source.resolve_data_source(None, pool_manifest)
     except ValueError as exc:
@@ -203,11 +212,10 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
             "等权组合建议把 mutual_ic_threshold 设为 0.8 左右；"
             "当前阈值较高，相关性很强的因子可能同时入池"
         )
-    if len(available_factor_ids) < validated["max_factors"]:
-        warnings.append(
-            f"正式库可用因子只有 {len(available_factor_ids)} 个，"
-            f"低于 max_factors={validated['max_factors']}，组合将按实际数量收敛"
-        )
+    effective_max = min(len(available_factor_ids), validated["max_factors"])
+    effective_sizes = sorted({min(size, effective_max) for size in validated["sweep_sizes"]})
+    if effective_max < validated["max_factors"]:
+        warnings.append(f"正式库有 {effective_max} 个可用因子，已按实际数量限制组合上限。")
 
     backtest_config = {
         "start_date": start.isoformat(),
@@ -248,11 +256,12 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
         "min_coverage": request.min_coverage,
         "min_backtest_sharpe": request.min_backtest_sharpe,
         "mutual_ic_threshold": request.mutual_ic_threshold,
-        "sweep_sizes": validated["sweep_sizes"],
-        "max_factors": validated["max_factors"],
+        "sweep_sizes": effective_sizes,
+        "max_factors": effective_max,
         "z_clip": request.z_clip,
         "target_horizon": request.target_horizon,
         **({"trade_rule": trade_rule} if trade_rule is not None else {}),
+        **({"risk_profile": risk_profile} if risk_profile is not None else {}),
     }
 
     try:
@@ -286,8 +295,9 @@ def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, An
                 "library_factor_ids": available_factor_ids,
                 "mutual_ic_threshold": request.mutual_ic_threshold,
                 "z_clip": request.z_clip,
-                "sweep_sizes": validated["sweep_sizes"],
-                "max_factors": validated["max_factors"],
+                "sweep_sizes": effective_sizes,
+                "max_factors": effective_max,
+                **({"risk_profile": risk_profile} if risk_profile is not None else {}),
                 "target_horizon": request.target_horizon,
                 **backtest_config,
             },
@@ -581,6 +591,7 @@ def refresh_factor_composition_screen(
 
     existing_holdings = None
     rule_options = {}
+    profile_options = {}
     original_panel_options = {}
     last_simulated_date = None
     if manifest.get("trade_rule") is not None:
@@ -635,6 +646,17 @@ def refresh_factor_composition_screen(
                 status_code=503, detail=f"加载行业分类失败：{exc}"
             ) from None
     try:
+        profile = manifest.get("risk_profile")
+        if profile is not None:
+            risk_snapshot_id = profile["snapshot_id"]
+            risk_manifest = snapshot_manifest(risk_snapshot_id, snapshot_root=common.SNAPSHOT_ROOT)
+            candidates, _ = load_profile_candidates(
+                risk_manifest["codes"], pool_id=request.pool_id, profile=profile,
+                start_date=backtest_config["start_date"], end_date=signal_date,
+                snapshot_root=common.SNAPSHOT_ROOT, as_of=request.as_of,
+                snapshot_id=risk_snapshot_id if signal_date.isoformat() <= risk_manifest["end_date"] else None,
+            )
+            profile_options["risk_candidates"] = candidates
         screen = rebuild_latest_screen(
             panel,
             weight_rows,
@@ -647,8 +669,11 @@ def refresh_factor_composition_screen(
             buffer_ratio=buffer_ratio,
             existing_holdings=existing_holdings,
             **rule_options,
+            **profile_options,
         )
-    except ValueError as exc:
+    except live_db.LiveDBError as exc:
+        raise _live_error(exc) from None
+    except (ValueError, OSError, KeyError) as exc:
         raise make_error(status_code=422, detail=str(exc)) from None
     if rule_options:
         screen["holdings_as_of"] = min(pd.Timestamp(signal_date), last_simulated_date).date().isoformat()
@@ -696,6 +721,8 @@ def refresh_factor_composition_screen(
             "skip_reason",
         )
     }
+    if manifest.get("risk_profile") is not None:
+        entry["screen"]["risk_candidate_count"] = screen.get("risk_candidate_count")
     entry["screen_refreshed_at"] = refreshed_at
     entry["screen_refresh_snapshot_id"] = snapshot_id
     write_composition_manifest(composition_dir.parent, composition_id, manifest)

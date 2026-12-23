@@ -10,7 +10,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, TYPE_CHECKING
+from typing import Any, Iterable, Mapping, TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -19,6 +19,7 @@ from custom_bt.engine import execution_price_limits
 from custom_bt.composition_trade_rules import CompositionTradeSignals, apply_trade_rule, fixed_slot_weight
 from custom_bt.market_state import analyze_market_state
 from custom_bt.portfolio_selection import (
+    minimum_signal_count,
     select_ranked_codes,
     selection_capacity,
     validate_selection_config,
@@ -93,6 +94,7 @@ def build_latest_screen(
     buffer_ratio: float = 0.2,
     existing_holdings: Iterable[str] | None = None,
     trade_signals: CompositionTradeSignals | None = None,
+    risk_candidates: Mapping[pd.Timestamp, frozenset[str]] | None = None,
 ) -> dict[str, Any]:
     """生成组合选股清单。
 
@@ -124,13 +126,13 @@ def build_latest_screen(
     scores["code"] = scores["code"].astype(str).str.zfill(6)
     scores["alpha"] = pd.to_numeric(scores["alpha"], errors="coerce")
     scores = scores.dropna(subset=["date", "alpha"])
-    if scores.empty and (trade_signals is None or signal_date is None):
+    if scores.empty and ((trade_signals is None and risk_candidates is None) or signal_date is None):
         raise ValueError("composite alpha has no finite values for screening")
     if signal_date is None:
         signal_date = pd.Timestamp(scores["date"].max())
     else:
         signal_date = pd.Timestamp(signal_date)
-        if signal_date not in set(scores["date"]) and trade_signals is None:
+        if signal_date not in set(scores["date"]) and trade_signals is None and risk_candidates is None:
             raise ValueError(
                 f"signal_date {signal_date.strftime('%Y-%m-%d')} 没有可用的组合分，"
                 "请选择面板内有信号的交易日"
@@ -149,13 +151,21 @@ def build_latest_screen(
     existing = set(existing_holdings or ())
     rule_excluded = {}
     rule_exits = set()
-    skipped = False
-    if trade_signals is not None:
+    skip_reason = None
+    candidate_count = None
+    if trade_signals is not None or risk_candidates is not None:
         if signal_rows.empty:
             raise ValueError("信号日不在行情面板中")
-        current = current[current["code"].isin(signal_rows.index) & np.isfinite(current["alpha"])].reset_index(drop=True)
+        universe = signal_rows.index
+        if risk_candidates is not None:
+            universe = universe[universe.isin(risk_candidates.get(signal_date, ()))]
+            candidate_count = len(universe)
+        current = current[current["code"].isin(universe) & np.isfinite(current["alpha"])].reset_index(drop=True)
         current["rank"] = np.arange(1, len(current) + 1)
-        skipped = len(current) < min(int(top_k), len(signal_rows))
+        if candidate_count == 0:
+            skip_reason = "no_risk_candidates"
+        elif len(current) < minimum_signal_count(selection_mode, int(top_k), selection_quantile, len(universe)):
+            skip_reason = "insufficient_signals"
     industries = None
     if selection_mode == "industry_neutral":
         if "industry" not in data.columns:
@@ -174,7 +184,9 @@ def build_latest_screen(
         industries=industries,
     )
     if trade_signals is not None:
-        ordered, rule_excluded, rule_exits = apply_trade_rule(() if skipped else ordered, existing, states)
+        ordered, rule_excluded, rule_exits = apply_trade_rule(() if skip_reason else ordered, existing, states)
+    elif skip_reason:
+        ordered = []
     capacity = selection_capacity(selection_mode, int(top_k), len(ordered))
     intended_set = set(ordered[:capacity])
     if next_date is None:
@@ -301,9 +313,10 @@ def build_latest_screen(
             "trade_rule": trade_signals.metadata["rule"],
             "rule_filtered_count": len(rule_excluded),
             "rule_exit_codes": sorted(rule_exits),
-            "skip_reason": "insufficient_signals" if skipped else None,
+            "skip_reason": skip_reason,
             "planned_stock_exposure": planned_weight * selected_count,
         } if trade_signals is not None else {}),
+        **({"risk_candidate_count": candidate_count, "skip_reason": skip_reason} if risk_candidates is not None else {}),
         "selection_mode": selection_mode,
         "selection_quantile": float(selection_quantile),
         "alpha_threshold": float(alpha_threshold),

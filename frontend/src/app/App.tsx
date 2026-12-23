@@ -119,7 +119,8 @@ function MainShell({ user, onLogout, onSessionEnded }: { user: AuthUser; onLogou
     data_overview: <DataOverviewPage navigate={navigatePages} />,
     fields: <FieldsPage />,
     stocks: <StocksPage />,
-    stock_risk: <StockRiskPage />,
+    stock_risk: <StockRiskPage key={page === "stock_risk" ? selectedRunKey : undefined}
+      initialPoolId={page === "stock_risk" ? selectedRunKey : undefined} />,
     operators: <OperatorsPage />,
     pools: <PoolsPage navigate={navigatePages} />,
     factor_library: <FactorLibraryPage key={page === "factor_library" ? selectedRunKey ?? "factors" : "factors"} initialTab={page === "factor_library" ? selectedRunKey : undefined} navigate={navigatePages} />,

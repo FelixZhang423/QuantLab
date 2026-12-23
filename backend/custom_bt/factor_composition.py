@@ -14,6 +14,7 @@ import pandas as pd
 from custom_bt.alpha import alpha_components, canonical_alpha_expression
 from custom_bt.canonical_expression import normalize_expression
 from custom_bt.composition_screen import build_latest_screen
+from custom_bt.composition_risk import load_profile_candidates
 from custom_bt.composition_trade_rules import CompositionTradeSignals
 from repositories.job_store import atomic_write_json
 from custom_bt.factor_direction import orient_expression
@@ -544,6 +545,7 @@ def rebuild_latest_screen(
     buffer_ratio: float = 0.2,
     existing_holdings: Iterable[str] | None = None,
     trade_signals: CompositionTradeSignals | None = None,
+    risk_candidates: Mapping[pd.Timestamp, frozenset[str]] | None = None,
 ) -> dict[str, Any]:
     """用已保存的权重和最新面板复算指定信号日的选股清单。"""
     components = _components_from_saved_weights(panel, weights)
@@ -561,6 +563,7 @@ def rebuild_latest_screen(
         buffer_ratio=buffer_ratio,
         existing_holdings=existing_holdings,
         trade_signals=trade_signals,
+        risk_candidates=risk_candidates,
     )
 
 
@@ -1027,6 +1030,7 @@ def compose_factors(
     pool_codes: Iterable[str] | None = None,
     library_factors: list[dict] | None = None,
     trade_rule: Mapping[str, Any] | None = None,
+    risk_profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if z_clip is not None and (not np.isfinite(z_clip) or float(z_clip) <= 0):
         raise ValueError("z_clip must be a positive finite value")
@@ -1118,6 +1122,14 @@ def compose_factors(
     snapshot_id = panel.attrs["snapshot_id"]
     if panel.empty:
         raise ValueError("no panel rows remain for composition")
+    profile_options = {}
+    if risk_profile is not None:
+        candidates_by_date, risk_snapshot_id = load_profile_candidates(
+            codes, pool_id=pool_id, profile=risk_profile, start_date=backtest_config["start_date"],
+            end_date=backtest_config["end_date"], snapshot_root=snapshot_root, as_of=as_of,
+        )
+        risk_profile = {**risk_profile, "snapshot_id": risk_snapshot_id}
+        profile_options["risk_candidates"] = candidates_by_date
     if selection_mode == "industry_neutral":
         ensure_industry_column(panel)
     if trade_signals is not None:
@@ -1170,6 +1182,7 @@ def compose_factors(
         "candidate_ids": [item.factor_id for item in candidates],
         "marginal_gate": marginal_gate,
         **({"trade_rule": trade_signals.metadata} if trade_signals is not None else {}),
+        **({"risk_profile": risk_profile} if risk_profile is not None else {}),
     }
     composition_id = _composition_id(composition_payload)
     completed_sizes: list[int] = []
@@ -1218,10 +1231,10 @@ def compose_factors(
         expression = canonical_alpha_expression(alpha_defs)
         config = BacktestConfig(**dict(backtest_config))
         rule_options = {"trade_signals": trade_signals} if trade_signals is not None else {}
-        backtest = run_backtest(panel, composite_alpha, config, **rule_options)
+        backtest = run_backtest(panel, composite_alpha, config, **rule_options, **profile_options)
         factor_only_summary = None
         if trade_signals is not None:
-            baseline = run_backtest(panel, composite_alpha, config, capture_selection=False)
+            baseline = run_backtest(panel, composite_alpha, config, capture_selection=False, **profile_options)
             report = baseline.daily_report
             factor_only_summary = _finite_mapping({
                 **baseline.summary,
@@ -1238,6 +1251,8 @@ def compose_factors(
             existing_holdings = backtest.positions.loc[
                 pd.to_datetime(backtest.positions["date"]) == last_date, "code"
             ].tolist()
+        if risk_profile is not None:
+            rule_options["signal_date"] = pd.Timestamp(backtest.daily_report["date"].iloc[-1])
         screen = build_latest_screen(
             composite_alpha,
             components,
@@ -1250,6 +1265,7 @@ def compose_factors(
             buffer_ratio=config.buffer_ratio,
             existing_holdings=existing_holdings,
             **rule_options,
+            **profile_options,
         )
         screen_summary = {
             "signal_date": screen["signal_date"],
@@ -1266,10 +1282,11 @@ def compose_factors(
             **({key: screen[key] for key in (
                 "trade_rule", "rule_filtered_count", "rule_exit_codes", "skip_reason", "planned_stock_exposure",
             )} if trade_signals is not None else {}),
+            **({key: screen[key] for key in ("risk_candidate_count", "skip_reason")} if risk_profile is not None else {}),
         }
         if benchmark is None:
             benchmark = equal_weight_benchmark(panel, replace(config, selection_mode="top_n"))
-            random_returns = random_topk_returns(panel, replace(config, selection_mode="top_n"))
+            random_returns = random_topk_returns(panel, replace(config, selection_mode="top_n"), **profile_options)
         attach_benchmark(backtest, benchmark)
         attach_random_topk(backtest, random_returns)
         is_positive_backtest = bool(_as_float(backtest.summary.get("total_return"), 0.0) > 0.0)
@@ -1293,6 +1310,7 @@ def compose_factors(
             "target_horizon": int(target_horizon),
             "composition_metrics": composition_metrics,
             "latest_screen": screen_summary,
+            **({"risk_profile": risk_profile} if risk_profile is not None else {}),
             "marginal_gate": marginal_gate,
             "admission_log": [
                 item for item in (full_selection.admission_log or [])
@@ -1413,6 +1431,7 @@ def compose_factors(
             "min_backtest_sharpe": min_backtest_sharpe,
         },
         "backtest_config": dict(backtest_config),
+        **({"risk_profile": risk_profile} if risk_profile is not None else {}),
         **({"trade_rule": trade_signals.metadata} if trade_signals is not None else {}),
         "marginal_gate": marginal_gate,
         "sizes": size_entries,

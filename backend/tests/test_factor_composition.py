@@ -293,6 +293,14 @@ class FactorCompositionTests(unittest.TestCase):
             by_code["000001"]["composite_score"],
         )
         self.assertEqual(len(screen["flat_rows"]), 3)
+        scoped = build_latest_screen(
+            composite, components, panel, top_k=2, signal_date=signal,
+            risk_candidates={signal: frozenset({"000002"})},
+        )
+        self.assertEqual(scoped["risk_candidate_count"], 1)
+        self.assertEqual(scoped["selected_count"], 1)
+        self.assertEqual(scoped["rows"][0]["rank"], 1)
+        self.assertEqual(scoped["rows"][0]["composite_score"], by_code["000002"]["composite_score"])
 
     def test_latest_screen_marks_execution_pending_without_next_trading_day(self):
         from custom_bt.composition_screen import build_latest_screen

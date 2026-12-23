@@ -1,0 +1,234 @@
+.composition-config {
+  --composition-control-height: 36px;
+  --composition-control-radius: 7px;
+  border-color: #dce6f3;
+}
+
+.composition-config > .ant-card-head {
+  background: #f8fbff;
+  border-bottom-color: #e0eaf6;
+  color: #183658;
+  font-size: 16px;
+}
+
+.composition-config-section + .composition-config-section,
+.composition-config-footer {
+  border-top: 1px solid #e1eaf4;
+  padding-top: 14px;
+}
+
+.composition-config-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid #3779eb;
+  color: #193758;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 24px;
+}
+
+.composition-config-number {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eaf2ff;
+  color: #245cc1;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+
+.composition-config-icon {
+  display: inline-flex;
+  color: #2964ca;
+  font-size: 15px;
+}
+
+.composition-risk-card {
+  --profile-accent: #215fbd;
+  --profile-surface: #f5f9ff;
+  --profile-selected: #eaf3ff;
+  --profile-border: #c7ddfb;
+  min-width: 0;
+  min-height: 57px;
+  padding: 7px 10px;
+  border: 1px solid var(--profile-border);
+  border-radius: 8px;
+  background: var(--profile-surface);
+  text-align: left;
+  transition: background-color 150ms, border-color 150ms, box-shadow 150ms;
+}
+
+.composition-risk-card[data-profile="low"] {
+  --profile-accent: #13734d;
+  --profile-surface: #f2faf5;
+  --profile-selected: #e5f7ec;
+  --profile-border: #c4e4d2;
+}
+
+.composition-risk-card[data-profile="medium"] {
+  --profile-accent: #895a04;
+  --profile-surface: #fffbef;
+  --profile-selected: #fff3d5;
+  --profile-border: #ead9a8;
+}
+
+.composition-risk-card[data-profile="high"] {
+  --profile-accent: #ad4d18;
+  --profile-surface: #fff6ef;
+  --profile-selected: #ffeadb;
+  --profile-border: #efcfb7;
+}
+
+.composition-risk-card:enabled { cursor: pointer; }
+.composition-risk-card:enabled:hover,
+.composition-risk-card[aria-pressed="true"] {
+  border-color: var(--profile-accent);
+  background: var(--profile-selected);
+}
+.composition-risk-card[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--profile-accent);
+}
+.composition-risk-card:focus-visible {
+  outline: 2px solid var(--profile-accent);
+  outline-offset: 2px;
+}
+.composition-risk-card:disabled { opacity: 0.55; }
+
+.composition-risk-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--profile-accent);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 21px;
+}
+.composition-risk-check { margin-inline-start: auto; font-size: 12px; }
+.composition-risk-meta {
+  display: block;
+  margin-top: 2px;
+  color: #526479;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.composition-config-stats {
+  padding: 8px 12px 0;
+  border: 1px solid #e3edf9;
+  border-radius: 8px;
+  background: #f6faff;
+}
+.composition-config-stats .ant-descriptions-item-content {
+  color: #214777;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.composition-config :is(.ant-select-single, .ant-picker, .ant-input-number, .composition-config-readout) {
+  height: var(--composition-control-height);
+}
+
+.composition-config .ant-select:not(.ant-select-multiple) .ant-select-selector,
+.composition-config .ant-picker,
+.composition-config .ant-input-number,
+.composition-config .composition-config-readout {
+  border-color: #d4e0ee;
+  border-radius: var(--composition-control-radius);
+}
+
+.composition-config .ant-input-number-group .ant-input-number {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.composition-config .ant-input-number-group-addon {
+  border-color: #d4e0ee;
+  border-start-end-radius: var(--composition-control-radius);
+  border-end-end-radius: var(--composition-control-radius);
+  background: #f5f8fc;
+  color: #536780;
+}
+.composition-config .ant-input-number-input {
+  height: calc(var(--composition-control-height) - 2px);
+  font-variant-numeric: tabular-nums;
+}
+
+.composition-config .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+.composition-config .ant-picker:not(.ant-picker-disabled):hover,
+.composition-config .ant-input-number:not(.ant-input-number-disabled):hover {
+  border-color: #78a6e8;
+}
+
+.composition-config .ant-select-focused:not(.ant-select-disabled) .ant-select-selector,
+.composition-config .ant-picker-focused,
+.composition-config .ant-input-number-focused {
+  border-color: #4686e5;
+  box-shadow: 0 0 0 2px #e2eeff;
+}
+
+.composition-config .ant-select-disabled .ant-select-selector,
+.composition-config .ant-picker-disabled,
+.composition-config .ant-input-number-disabled,
+.composition-config .composition-config-readout {
+  background: #f2f6fa;
+}
+
+.composition-config-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid;
+  color: #46607e;
+  font-variant-numeric: tabular-nums;
+}
+.composition-config-readout .anticon {
+  color: #647e9c;
+  font-size: 12px;
+}
+
+.composition-config input[type="file"] {
+  max-width: 100%;
+  color: #526479;
+  font-size: 12px;
+}
+.composition-config input[type="file"]::file-selector-button {
+  height: var(--composition-control-height);
+  margin-inline-end: 8px;
+  padding: 0 10px;
+  border: 1px solid #d4e0ee;
+  border-radius: var(--composition-control-radius);
+  background: #f7faff;
+  color: #284e7a;
+  cursor: pointer;
+}
+.composition-config input[type="file"]::file-selector-button:hover {
+  border-color: #78a6e8;
+  background: #edf5ff;
+}
+
+.composition-config .ant-collapse {
+  border-color: #e1eaf4;
+  background: #f7faff;
+}
+.composition-config .ant-collapse > .ant-collapse-item > .ant-collapse-header {
+  color: #284e7a;
+  font-weight: 550;
+}
+
+.composition-config .composition-config-submit {
+  min-width: 142px;
+  min-height: 36px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.composition-config .composition-config-submit:not(:disabled):not(.ant-btn-loading) {
+  box-shadow: 0 2px 6px #2060bd38;
+}
+.composition-config .composition-config-submit:not(:disabled):not(.ant-btn-loading):hover {
+  box-shadow: 0 3px 10px #2060bd48;
+}

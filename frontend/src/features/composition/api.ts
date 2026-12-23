@@ -1,4 +1,5 @@
 import { apiGet, apiPost, withQuery } from "../../shared/api/base";
+import type { RiskGroup, RiskSettings } from "../stock-risk/api";
 
 export type CompositionTradeIndicator = "LC" | "XK" | "YOUYOU1" | "D4";
 export type CompositionTradeRule = CompositionTradeIndicator | "VOTE";
@@ -7,6 +8,7 @@ export type FactorCompositionRequest = {
   snapshot_id?: string;
   as_of?: string;
   pool_id: string;
+  risk_group?: RiskGroup;
   library_factor_ids?: number[];
   /** 省略 = 自动按 selection_metric 取前 max_factors 个；显式列表 = 只组合这些因子 */
 
@@ -97,6 +99,7 @@ export type CompositionScreenSummary = {
   rule_filtered_count?: number | null;
   rule_exit_codes?: string[] | null;
   skip_reason?: string | null;
+  risk_candidate_count?: number | null;
   planned_stock_exposure?: number | null;
 };
 
@@ -137,6 +140,7 @@ export type CompositionManifest = {
   default_size: number | null;
   filters: Record<string, number | null>;
   backtest_config: Record<string, unknown>;
+  risk_profile?: { group: RiskGroup; settings: RiskSettings; snapshot_id: string };
   marginal_gate: Record<string, unknown> | null;
   sizes: CompositionSizeEntry[];
 };

@@ -4,6 +4,8 @@ import pandas as pd
 import pytest
 
 from custom_bt.stock_risk import METRICS, MetricSetting, RiskSettings, score_pool
+from custom_bt.composition_risk import profile_candidates
+from custom_bt.engine import BacktestConfig, run_backtest
 from services import stock_risk_service as service
 
 
@@ -27,6 +29,35 @@ def test_drawdown_scores_rank_positive_depths_and_exclude_gaps():
     assert high["ulcer"] == pytest.approx((.14 / 4) ** .5)
     assert high["duration"] == 3
     assert rows[3]["valid_days"] == 3
+
+
+def test_composition_risk_uses_only_signal_date_history_and_keeps_topk_as_upper_bound():
+    dates = pd.bdate_range("2024-01-01", periods=7)
+    prices = pd.DataFrame({
+        "000001": [10, 11, 12, 13, 12, 9, 8],
+        "000002": [10, 9, 10, 10, 10, 11, 12],
+        "000003": [10, 9, 8, 7, 7, 7, 7],
+    }, index=dates)
+    policy = settings()
+    policy.update_sessions = 2
+    early = profile_candidates(prices.iloc[:4], dates[3], dates[3], "low", policy)
+    profiles = profile_candidates(prices, dates[3], dates[6], "low", policy)
+    assert profiles[dates[3]] == early[dates[3]] == {"000001"}
+    assert profiles[dates[4]] == profiles[dates[3]]
+    assert profiles[dates[5]] == {"000002"}
+
+    panel = prices.rename_axis("date").reset_index().melt(id_vars=["date"], var_name="code", value_name="close")
+    panel["open"] = panel["close"]
+    scores = panel[["date", "code"]].assign(alpha=panel["code"].astype(int))
+    config = BacktestConfig(str(dates[3].date()), str(dates[6].date()), top_k=2)
+    result = run_backtest(panel, scores, config, risk_candidates=profiles)
+    first = result.rebalances[str(dates[4].date())]
+    assert first["valid_signal_count"] == first["required_signal_count"] == 1
+    buys = result.trades[result.trades["side"] == "buy"]
+    assert set(buys["code"]) == {"000001", "000002"}
+    assert set(buys.loc[buys["date"] == dates[6], "code"]) == {"000002"}
+    original = run_backtest(panel, scores, config)
+    assert original.trades.iloc[0]["code"] == "000003"
 
 
 def test_saved_risk_details_and_trading_session_refresh(tmp_path, monkeypatch):

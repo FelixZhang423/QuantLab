@@ -93,6 +93,7 @@ class FactorCompositionRequest(BaseModel):
     snapshot_id: Optional[str] = None
     as_of: Optional[str] = None
     pool_id: str
+    risk_group: Literal["low", "medium", "high"] | None = None
     library_factor_ids: Optional[List[int]] = None
     factor_refs: Optional[List[FactorSourceRef]] = None
     factor_run_ids: List[str] = Field(default_factory=list)
