@@ -38,6 +38,21 @@ def latest(pool_id: str) -> dict:
     return {"result": common._read_json(files[0]) if files else None}
 
 
+def profile_at(pool_id: str, group: str, cutoff: date) -> dict | None:
+    for path in _runs(_pool_path(pool_id)):
+        if path.parent.name[:10] > cutoff.isoformat():
+            continue
+        result = common._read_json(path)
+        evaluation = common._cache_ymd(result.get("evaluation_date"))
+        classified = common._cache_ymd(result.get("classified_at"))
+        if not (evaluation and classified and evaluation <= cutoff and classified <= cutoff):
+            continue
+        for item in result["groups"]:
+            if item["group"] == group:
+                return {**item, "evaluation_date": evaluation.isoformat(), "classified_at": result["classified_at"]}
+    return None
+
+
 def _evaluate(pool_id: str, evaluation_date: date, settings: RiskSettings, directory: Path) -> dict:
     pool = get_pool(pool_id)
     codes = sorted(set(pool["codes"]))

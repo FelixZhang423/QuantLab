@@ -31,6 +31,8 @@ SUPPORTED_OPERATIONS = {
     "admit_factors",
     "backtest_factors",
     "compose_factors",
+    "analyze_pool_market",
+    "recommend_pool_factors",
     "manual_backtest",
 }
 
@@ -158,6 +160,14 @@ def schedule_confirmed_interpretation(jobs_root, factor_run_dir, result):
 
 
 def _run_operation(operation: str, payload: Mapping[str, Any], job_dir: Path | None = None, *, interrupted_status=None) -> dict:
+    if operation == "analyze_pool_market":
+        from custom_bt.composition_research import analyze_pool_research
+
+        return analyze_pool_research(job_dir, **payload)
+    if operation == "recommend_pool_factors":
+        from custom_bt.composition_research import recommend_pool_factors
+
+        return recommend_pool_factors(job_dir, **payload)
     if operation == "create_pool":
         from repositories.company_source import resolve_data_source
         options = dict(payload)

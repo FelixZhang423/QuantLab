@@ -26,6 +26,8 @@ const operations: Record<string, string> = {
   backtest_factors: "批量回测",
   manual_backtest: "单因子回测",
   compose_factors: "组合选股",
+  analyze_pool_market: "股票池市场分析",
+  recommend_pool_factors: "大模型因子推荐",
 };
 
 const statuses: Record<string, string> = {

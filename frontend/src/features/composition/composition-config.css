@@ -47,6 +47,56 @@
   font-size: 15px;
 }
 
+.composition-research-section,
+.composition-recommendations,
+.composition-market-analysis {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  align-content: start;
+}
+
+.composition-market-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.composition-research-surface {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #e0eaf4;
+  border-radius: 8px;
+  background: #f9fbff;
+}
+
+.composition-market-chart { height: 260px; }
+.composition-market-analysis p { margin: 0; line-height: 1.6; }
+.composition-market-finding { padding-top: 7px; border-top: 1px solid #e4edf7; }
+.composition-market-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(123px, 1fr));
+  gap: 8px;
+}
+.composition-market-metrics > div {
+  padding: 7px 9px;
+  background: #fff;
+  border: 1px solid #e4edf7;
+  border-radius: 6px;
+}
+.composition-market-metrics strong {
+  display: block;
+  margin-top: 2px;
+  color: #224674;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.composition-market-metrics.all-metrics { margin-bottom: 8px; }
+
+@media (max-width: 1050px) {
+  .composition-market-grid { grid-template-columns: 1fr; }
+}
+
 .composition-risk-card {
   --profile-accent: #215fbd;
   --profile-surface: #f5f9ff;

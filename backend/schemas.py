@@ -1,6 +1,7 @@
 """API 请求体 schema。路由模块只从这里导入，不再内联定义。"""
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -87,6 +88,19 @@ class CompositionTradeRule(BaseModel):
     rule: Literal["LC", "XK", "YOUYOU1", "D4", "VOTE"]
     signals_csv: CompositionSignalCsv | None = None
     signal_files: dict[CompositionTradeIndicator, CompositionSignalCsv] | None = None
+
+
+class CompositionMarketResearchRequest(BaseModel):
+    pool_id: str = Field(min_length=1)
+    start_date: date | None = None
+    end_date: date | None = None
+    sessions: Literal[60, 120] = 60
+
+
+class CompositionFactorRecommendationRequest(BaseModel):
+    pool_id: str = Field(min_length=1)
+    market_job_id: str = Field(min_length=1)
+    risk_group: Literal["low", "medium", "high"] | None = None
 
 
 class FactorCompositionRequest(BaseModel):

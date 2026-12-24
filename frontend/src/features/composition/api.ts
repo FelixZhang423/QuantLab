@@ -1,6 +1,62 @@
 import { apiGet, apiPost, withQuery } from "../../shared/api/base";
 import type { RiskGroup, RiskSettings } from "../stock-risk/api";
 
+export type PoolMarketMetric = {
+  id: string;
+  label: string;
+  value: number | null;
+  unit: "percent" | "count";
+  samples: number | null;
+};
+
+export type PoolMarketReport = {
+  pool_id: string;
+  start_date: string;
+  end_date: string;
+  observations: number;
+  chart: { date: string; equity: number; ma20: number | null }[];
+  metrics: PoolMarketMetric[];
+  method: string;
+  analysis: {
+    market_summary: string;
+    state_labels: string[];
+    findings: { dimension: string; conclusion: string; evidence_ids: string[] }[];
+    data_gaps: string[];
+  } | null;
+  analysis_error?: string;
+  model?: string;
+};
+
+export type PoolMarketEvidence = { jobId: string; report: PoolMarketReport };
+
+export type FactorRecommendation = {
+  library_factor_id: number;
+  name: string;
+  category: string;
+  priority: "high" | "medium" | "low" | "not_prioritized";
+  reason: string;
+  market_evidence_ids: string[];
+  evidence: Record<string, { start_date: string; end_date: string; run_key: string; metrics: Record<string, number> }>;
+};
+
+export type FactorRecommendationReport = {
+  pool_id: string;
+  end_date: string;
+  model: string;
+  excluded_count: number;
+  recommendations: FactorRecommendation[];
+};
+
+export function startPoolMarketAnalysis(payload: {
+  pool_id: string; sessions?: 60 | 120; start_date?: string; end_date?: string;
+}) {
+  return apiPost<{ job_id: string }>("/api/factor-compositions/market-analysis", payload);
+}
+
+export function startFactorRecommendations(payload: { pool_id: string; market_job_id: string; risk_group?: RiskGroup }) {
+  return apiPost<{ job_id: string }>("/api/factor-compositions/recommendations", payload);
+}
+
 export type CompositionTradeIndicator = "LC" | "XK" | "YOUYOU1" | "D4";
 export type CompositionTradeRule = CompositionTradeIndicator | "VOTE";
 

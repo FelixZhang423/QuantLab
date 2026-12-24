@@ -5,8 +5,9 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Query
 
-from schemas import FactorCompositionRequest, FactorCompositionScreenRefreshRequest
-from services import composition_service
+from schemas import (CompositionFactorRecommendationRequest, CompositionMarketResearchRequest,
+                     FactorCompositionRequest, FactorCompositionScreenRefreshRequest)
+from services import composition_research_service, composition_service
 
 router = APIRouter()
 
@@ -14,6 +15,16 @@ router = APIRouter()
 @router.post('/api/factor-compositions', status_code=202)
 def create_factor_composition(request: FactorCompositionRequest) -> Dict[str, Any]:
     return composition_service.create_factor_composition(request)
+
+
+@router.post('/api/factor-compositions/market-analysis', status_code=202)
+def create_market_analysis(request: CompositionMarketResearchRequest) -> Dict[str, Any]:
+    return composition_research_service.start_market(request)
+
+
+@router.post('/api/factor-compositions/recommendations', status_code=202)
+def create_factor_recommendations(request: CompositionFactorRecommendationRequest) -> Dict[str, Any]:
+    return composition_research_service.start_recommendations(request)
 
 
 @router.get('/api/factor-compositions')

@@ -3,6 +3,7 @@ import { ExecutionLimitNotice } from "../results/ExecutionLimitNotice";
 import type { LibrarySelection } from "../factor-library/selection";
 import { fetchOfficialFactors, type Factor } from "../factor-library/api";
 import { riskApi, riskGroups, type RiskGroup } from "../stock-risk/api";
+import { FactorRecommendations, PoolMarketResearch } from "./CompositionResearch";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Alert, Button, Card, Col, Collapse, DatePicker, Descriptions, Divider, Empty, Flex,
@@ -16,7 +17,7 @@ import {
   LockOutlined, PlayCircleOutlined, ReloadOutlined, SafetyOutlined, TeamOutlined, ThunderboltOutlined, ToolOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
-import type { CompositionScreenRefreshResponse, CompositionTradeIndicator, CompositionTradeRule } from "./api";
+import type { CompositionScreenRefreshResponse, CompositionTradeIndicator, CompositionTradeRule, PoolMarketEvidence } from "./api";
 import { ApiError } from "../../shared/api/base";
 import type { PageNav } from "../../app/navigation";
 import {
@@ -30,7 +31,7 @@ import "./composition-config.css";
 const { Text } = Typography;
 
 type CandidateRow = Factor & { library_factor_id: number };
-type SelectionMode = "auto" | "manual";
+type SelectionMode = "auto" | "manual" | "ai";
 type StockSelectionRule = "top_n" | "industry_neutral" | "buffer" | "quantile" | "threshold";
 type RebalanceFreq = "1D" | "1W" | "2W" | "1M";
 
@@ -136,6 +137,8 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
   const [zClip, setZClip] = useState<number | null>(3);
   const [selectedFactorIds, setSelectedFactorIds] = useState<number[]>(initialSelection?.libraryFactorIds ?? []);
   const [riskGroup, setRiskGroup] = useState<RiskGroup | "all">("all");
+  const [marketEvidence, setMarketEvidence] = useState<PoolMarketEvidence | null>(null);
+  const [adopted, setAdopted] = useState<{ key: string; ids: number[] } | null>(null);
   const [topK, setTopK] = useState(50);
   const [maxWeight, setMaxWeight] = useState(0.03);
   const [rebalance, setRebalance] = useState<RebalanceFreq>("1D");
@@ -176,6 +179,8 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     setRiskGroup("all");
     setRange(null);
     setSelectedFactorIds([]);
+    setMarketEvidence(null);
+    setAdopted(null);
     setCompositionId(null);
     setJobId(null);
     setSubmission(null);
@@ -197,6 +202,10 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     .sort((a, b) => asNumber(b.score ?? Math.abs(b.training_ic ?? 0)) - asNumber(a.score ?? Math.abs(a.training_ic ?? 0)));
   const availableIds = new Set(candidateRows.map(row => row.library_factor_id));
   const selectedLibraryIds = selectedFactorIds.filter(id => availableIds.has(id));
+  const poolMarket = marketEvidence?.report.pool_id === poolId ? marketEvidence : null;
+  const recommendationKey = JSON.stringify([poolId, poolMarket?.jobId, riskGroup]);
+  const recommendedIds = adopted?.key === recommendationKey ? adopted.ids.filter(id => availableIds.has(id)) : [];
+  const explicitFactorIds = selectionMode === "ai" ? recommendedIds : selectedLibraryIds;
 
   const historyApi = useApiData(
     () => (poolId
@@ -298,7 +307,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             ? 5
             : 0;
 
-  const effectiveMax = selectionMode === "manual" ? selectedLibraryIds.length : Math.min(maxFactors, candidateRows.length);
+  const effectiveMax = selectionMode === "auto" ? Math.min(maxFactors, candidateRows.length) : explicitFactorIds.length;
   const fixedCountMode = selectionRule === "top_n" || selectionRule === "industry_neutral" || selectionRule === "buffer";
   const selectedPool = pools.find((pool) => pool.pool_id === poolId);
   const profileSummary = classification?.groups.find(item => item.group === riskGroup);
@@ -337,8 +346,8 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       message.error("请选择有正式因子的股票池");
       return;
     }
-    if (selectionMode === "manual" && selectedLibraryIds.length === 0) {
-      message.error("手动模式下请至少勾选一个因子");
+    if (selectionMode !== "auto" && explicitFactorIds.length === 0) {
+      message.error(selectionMode === "ai" ? "请先勾选并采纳推荐因子" : "手动模式下请至少勾选一个因子");
       return;
     }
     if (effectiveMax < 1) {
@@ -360,7 +369,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
     const payload: FactorCompositionRequest = {
       pool_id: poolId,
       risk_group: riskGroup === "all" ? undefined : riskGroup,
-      library_factor_ids: selectionMode === "manual" ? selectedLibraryIds : undefined,
+      library_factor_ids: selectionMode === "auto" ? undefined : explicitFactorIds,
       selection_metric: "score",
       mutual_ic_threshold: mutualIc,
       z_clip: zClip,
@@ -600,7 +609,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
       <Text type="secondary">
         {selectionMode === "auto"
           ? `按 Score 排序，缺少 Score 的因子排在后面并按训练 IC 绝对值排序，再按因子相关性筛选，最多保留 ${effectiveMax} 个`
-          : "手动勾选的因子仍会按相关性筛选"}
+          : selectionMode === "manual" ? "手动勾选的因子仍会按相关性筛选" : "采纳的因子仍会按相关性筛选"}
       </Text>
       {selectionMode === "manual" && <>
         <Button
@@ -725,20 +734,25 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
             )}
           </section>
 
+          <PoolMarketResearch key={poolId} poolId={poolId} onMarket={setMarketEvidence}
+            heading={<ConfigHeading number="02" icon={<LineChartOutlined />}>市场状态分析</ConfigHeading>} />
+
           <section className="composition-config-section grid gap-2.5">
-            <ConfigHeading number="02" icon={<ApartmentOutlined />}>因子选择与组合</ConfigHeading>
+            <ConfigHeading number="03" icon={<ApartmentOutlined />}>因子选择与组合</ConfigHeading>
             <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3 xl:grid-cols-5">
               <div><Text type="secondary">因子选择方式</Text>
                 <Select aria-label="因子选择方式" className="full-width" value={selectionMode}
                   onChange={(value) => {
                     setSelectionMode(value);
+                    setAdopted(null);
                     if (value === "auto") setSelectedFactorIds([]);
                   }}
-                  options={[{ value: "auto", label: "自动筛选" }, { value: "manual", label: "手动勾选" }]} />
+                  options={[{ value: "auto", label: "自动筛选" }, { value: "manual", label: "手动勾选" },
+                    { value: "ai", label: "大模型智能推荐" }]} />
               </div>
               <div><Text type="secondary">最多因子数量</Text>
                 <InputNumber aria-label="最多因子数量" className="full-width" min={1} max={Math.max(1, Math.min(200, candidateRows.length))}
-                  precision={0} value={effectiveMax || null} disabled={selectionMode === "manual" || !candidateRows.length}
+                  precision={0} value={effectiveMax || null} disabled={selectionMode !== "auto" || !candidateRows.length}
                   onChange={value => { if (value != null) setMaxFactors(Math.min(value, candidateRows.length)); }} />
               </div>
               <div><Text type="secondary">因子相关性阈值</Text>
@@ -752,13 +766,21 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
               <div><Text type="secondary">因子组合方式</Text><ConfigReadout>等权组合</ConfigReadout></div>
             </div>
             <Text type="secondary">在完整股票池上计算各因子的截面标准分并等权合成综合分，再在画像对应的候选范围内选股。</Text>
+            {selectionMode === "ai" && <>
+              <FactorRecommendations key={recommendationKey} poolId={poolId} market={poolMarket} riskGroup={riskGroup}
+                availableIds={availableIds} limit={Math.min(200, candidateRows.length)} adoptedIds={recommendedIds}
+                onAdopt={ids => setAdopted(ids.length ? { key: recommendationKey, ids } : null)} />
+              {recommendedIds.length > 0 && poolMarket && backtestRange[0].isBefore(poolMarket.report.end_date, "day") && (
+                <Text type="secondary">本次回测用截至 {poolMarket.report.end_date} 采纳的因子回看所选区间。历史调仓仍使用各交易时点的风险分类。</Text>
+              )}
+            </>}
             <Collapse size="small" items={[{ key: "library", label: "正式因子库 · " + candidateRows.length + " 个" +
               (selectionMode === "manual" ? " · 已选 " + selectedLibraryIds.length + " 个" : ""),
               children: libraryCatalog }]} />
           </section>
 
           <section className="composition-config-section grid gap-2.5">
-            <ConfigHeading number="03" icon={<FilterOutlined />}>选股规则</ConfigHeading>
+            <ConfigHeading number="04" icon={<FilterOutlined />}>选股规则</ConfigHeading>
             <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3 xl:grid-cols-5">
               <div><Text type="secondary">选股方式</Text>
                 <Select aria-label="选股方式" className="full-width" value={selectionRule} disabled={tradeRule !== "off"}
@@ -816,7 +838,7 @@ export function CompositionPage({ navigate, initialResult, initialSelection, res
           </section>
 
           <section className="composition-config-section grid gap-2.5">
-            <ConfigHeading number="04" icon={<CalendarOutlined />}>回测与交易配置</ConfigHeading>
+            <ConfigHeading number="05" icon={<CalendarOutlined />}>回测与交易配置</ConfigHeading>
             <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-[1.6fr_1fr_1fr_1.2fr]">
               <div><Text type="secondary">回测区间</Text>
                 <DatePicker.RangePicker className="full-width" value={backtestRange} allowClear={false}
